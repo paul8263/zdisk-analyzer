@@ -6,11 +6,12 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, Context, Corners, FontWeight, Hsla, IntoElement,
     MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, Path, PathBuilder, Pixels, Point,
-    Rgba, Window, canvas, div, point, px, quad, rgb, rgba, size,
+    Rgba, Window, canvas, div, point, px, quad, rgb, rgba, size, svg,
 };
 
 use crate::app::AppView;
 use crate::scan::tree::NodeId;
+use crate::ui::icons;
 use crate::ui::{TOOLBAR_H, bg_chart, bg_panel, border, text_muted, text_primary, text_secondary};
 use crate::util::format::{format_bytes, format_percent};
 use crate::viz::ViewMode;
@@ -319,6 +320,7 @@ pub fn render_chart(
                     continue;
                 }
                 let color = label_color(palette::darken(rect.color, 0.6));
+                let show_icon = width >= 76.0;
                 container = container.child(
                     div()
                         .absolute()
@@ -326,9 +328,24 @@ pub fn render_chart(
                         .top(px(rect.y + 2.0))
                         .w(px(width))
                         .h(px(header - 3.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
                         .overflow_hidden()
+                        .when(show_icon, |el| {
+                            el.child(
+                                svg()
+                                    .data(icons::FOLDER)
+                                    .size(px(12.0))
+                                    .flex_none()
+                                    .text_color(color),
+                            )
+                        })
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .text_xs()
                                 .line_height(px(14.0))
                                 .font_weight(FontWeight::SEMIBOLD)
