@@ -71,6 +71,7 @@ pub struct AppView {
     scan_id: u64,
     pub chart_state: Rc<RefCell<ChartState>>,
     pub sunburst_anim: Option<chart::SunburstAnim>,
+    pub treemap_anim: Option<chart::TreemapAnim>,
     pub next_anim_id: u64,
     pub last_scan_path: Option<PathBuf>,
     pub sidebar_expanded: bool,
@@ -106,6 +107,7 @@ impl AppView {
             scan_id: 0,
             chart_state: Rc::new(RefCell::new(ChartState::default())),
             sunburst_anim: None,
+            treemap_anim: None,
             next_anim_id: 0,
             last_scan_path: None,
             // Expanded by default takes too much space; start as a compact rail.
@@ -309,6 +311,7 @@ impl AppView {
                 self.scan_state = ScanState::Finished { mode, elapsed };
                 *self.chart_state.borrow_mut() = ChartState::default();
                 self.sunburst_anim = None;
+                self.treemap_anim = None;
                 cx.notify();
             }
             ScanEvent::Failed(message) => {
@@ -530,6 +533,7 @@ impl AppView {
         self.tree_revision += 1;
         *self.chart_state.borrow_mut() = ChartState::default();
         self.sunburst_anim = None;
+        self.treemap_anim = None;
         self.show_toast(
             format!("已移入回收站：{name}（{}）", format_bytes(info.size)),
             false,
@@ -594,14 +598,28 @@ impl Render for AppView {
                         .await;
                     let done = this
                         .update(cx, |view, cx| {
-                            let Some(anim) = view.sunburst_anim.as_ref() else {
-                                return true;
-                            };
-                            if anim.id != anim_id {
+                            let sunburst =
+                                view.sunburst_anim.as_ref().is_some_and(|a| a.id == anim_id);
+                            let treemap =
+                                view.treemap_anim.as_ref().is_some_and(|a| a.id == anim_id);
+                            if !sunburst && !treemap {
                                 return true;
                             }
-                            if anim.start.elapsed() >= chart::SUNBURST_ANIM_DURATION {
-                                view.sunburst_anim = None;
+                            let finished = (sunburst
+                                && view.sunburst_anim.as_ref().is_some_and(|a| {
+                                    a.start.elapsed() >= chart::SUNBURST_ANIM_DURATION
+                                }))
+                                || (treemap
+                                    && view.treemap_anim.as_ref().is_some_and(|a| {
+                                        a.start.elapsed() >= chart::TREEMAP_ANIM_DURATION
+                                    }));
+                            if finished {
+                                if sunburst {
+                                    view.sunburst_anim = None;
+                                }
+                                if treemap {
+                                    view.treemap_anim = None;
+                                }
                                 cx.notify();
                                 true
                             } else {

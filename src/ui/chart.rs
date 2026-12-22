@@ -40,6 +40,7 @@ pub struct ChartState {
 }
 
 pub const SUNBURST_ANIM_DURATION: Duration = Duration::from_millis(260);
+pub const TREEMAP_ANIM_DURATION: Duration = Duration::from_millis(260);
 
 /// Active expand/collapse transition between two sunburst layouts.
 #[derive(Clone)]
@@ -52,8 +53,19 @@ pub struct SunburstAnim {
     pub direction: f32,
 }
 
+/// Active zoom transition between two treemap layouts.
+#[derive(Clone)]
+pub struct TreemapAnim {
+    pub id: u64,
+    pub from: Rc<TreemapLayout>,
+    pub to: Rc<TreemapLayout>,
+    pub start: Instant,
+    /// +1.0 when drilling down (zoom in), -1.0 when going up (zoom out).
+    pub direction: f32,
+}
+
 /// Recompute the chart layout if the tree, focus, view mode or chart size
-/// changed. Returns the id of a newly started sunburst transition, if any.
+/// changed. Returns the id of a newly started chart transition, if any.
 pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) -> Option<u64> {
     let Some(tree) = view.tree.clone() else {
         let mut state = view.chart_state.borrow_mut();
@@ -61,6 +73,7 @@ pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) -> Option<u64>
         state.key = None;
         drop(state);
         view.sunburst_anim = None;
+        view.treemap_anim = None;
         return None;
     };
     let key = ChartKey {
@@ -87,13 +100,12 @@ pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) -> Option<u64>
     };
 
     view.sunburst_anim = None;
+    view.treemap_anim = None;
     let mut started = None;
-    if view.view_mode == ViewMode::Sunburst
-        && let (Some(old_key), Some(ChartLayout::Sunburst(old))) = (old_key, old_layout)
+    if let (Some(old_key), Some(old_layout)) = (old_key, old_layout)
         && old_key.revision == key.revision
-        && old_key.mode == ViewMode::Sunburst
+        && old_key.mode == key.mode
         && old_key.focus != key.focus
-        && let ChartLayout::Sunburst(new_layout) = &layout
     {
         let direction = if tree.is_ancestor(old_key.focus, key.focus) {
             1.0
@@ -105,14 +117,29 @@ pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) -> Option<u64>
         if direction != 0.0 {
             view.next_anim_id += 1;
             let id = view.next_anim_id;
-            view.sunburst_anim = Some(SunburstAnim {
-                id,
-                from: old,
-                to: new_layout.clone(),
-                start: Instant::now(),
-                direction,
-            });
-            started = Some(id);
+            match (old_layout, &layout) {
+                (ChartLayout::Sunburst(old), ChartLayout::Sunburst(new_layout)) => {
+                    view.sunburst_anim = Some(SunburstAnim {
+                        id,
+                        from: old,
+                        to: new_layout.clone(),
+                        start: Instant::now(),
+                        direction,
+                    });
+                    started = Some(id);
+                }
+                (ChartLayout::Treemap(old), ChartLayout::Treemap(new_layout)) => {
+                    view.treemap_anim = Some(TreemapAnim {
+                        id,
+                        from: old,
+                        to: new_layout.clone(),
+                        start: Instant::now(),
+                        direction,
+                    });
+                    started = Some(id);
+                }
+                _ => {}
+            }
         }
     }
 
@@ -177,15 +204,43 @@ pub fn render_chart(
     } else {
         None
     };
+    let treemap_anim = if view.view_mode == ViewMode::Treemap {
+        view.treemap_anim.as_ref().map(|a| {
+            let raw = (a.start.elapsed().as_secs_f32() / TREEMAP_ANIM_DURATION.as_secs_f32())
+                .clamp(0.0, 1.0);
+            let eased = 1.0 - (1.0 - raw).powi(3);
+            (a.from.clone(), a.to.clone(), eased, a.direction)
+        })
+    } else {
+        None
+    };
+    let treemap_anim_active = treemap_anim.is_some();
+    let chart_animating = anim.is_some() || treemap_anim_active;
     let center_opacity = anim.as_ref().map(|(_, _, eased, _)| *eased).unwrap_or(1.0);
     let paint_anim = anim.clone();
+    let paint_treemap_anim = treemap_anim;
 
     let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _cx: &mut App| {
         let Some(layout) = &paint_layout else {
             return;
         };
         match layout {
-            ChartLayout::Treemap(l) => paint_treemap(l, bounds.origin, hovered, selected, window),
+            ChartLayout::Treemap(l) => {
+                if let Some((from, to, eased, direction)) = &paint_treemap_anim {
+                    paint_treemap_transition(
+                        from,
+                        to,
+                        bounds.origin,
+                        hovered,
+                        selected,
+                        *eased,
+                        *direction,
+                        window,
+                    );
+                } else {
+                    paint_treemap(l, bounds.origin, hovered, selected, window);
+                }
+            }
             ChartLayout::Sunburst(l) => {
                 if let Some((from, to, eased, direction)) = &paint_anim {
                     paint_sunburst_transition(
@@ -242,7 +297,9 @@ pub fn render_chart(
     // directory names live in the header strip; a directory at the last displayed
     // level shows its size right below the header, and file names/sizes are only
     // drawn when the tile has room for them.
-    if let (Some(tree), Some(ChartLayout::Treemap(l))) = (view.tree.as_ref(), layout.as_ref()) {
+    if !treemap_anim_active
+        && let (Some(tree), Some(ChartLayout::Treemap(l))) = (view.tree.as_ref(), layout.as_ref())
+    {
         for rect in l.label_candidates(80) {
             let node = tree.node(rect.node_id);
             let width = (rect.w - 8.0).max(0.0);
@@ -381,7 +438,8 @@ pub fn render_chart(
 
     // Hover tooltip, anchored to the cursor and flipped away from the chart
     // edges so it never covers a fixed corner of the chart.
-    if let (Some(hid), Some(tree)) = (hovered, view.tree.as_ref())
+    if !chart_animating
+        && let (Some(hid), Some(tree)) = (hovered, view.tree.as_ref())
         && let Some(node) = tree.nodes.get(hid as usize)
     {
         let focus_size = tree.node(view.focus).size.max(1);
@@ -497,11 +555,124 @@ fn paint_treemap(
     selected: Option<NodeId>,
     window: &mut Window,
 ) {
-    let border_color: Hsla = bg_chart().into();
+    paint_treemap_layer(
+        layout,
+        origin,
+        layout.width,
+        layout.height,
+        1.0,
+        1.0,
+        hovered,
+        selected,
+        window,
+    );
+}
+
+/// Paint a zoom (drill down) or shrink (go up) transition between two treemap
+/// layouts: the old tiles zoom and fade out while the new tiles settle into place.
+#[allow(clippy::too_many_arguments)]
+fn paint_treemap_transition(
+    from: &TreemapLayout,
+    to: &TreemapLayout,
+    origin: Point<Pixels>,
+    hovered: Option<NodeId>,
+    selected: Option<NodeId>,
+    t: f32,
+    direction: f32,
+    window: &mut Window,
+) {
+    if direction >= 0.0 {
+        // Drill down: old zooms in and fades out, new grows from slightly smaller.
+        paint_treemap_layer(
+            from,
+            origin,
+            to.width,
+            to.height,
+            1.0 + 0.18 * t,
+            1.0 - t,
+            None,
+            None,
+            window,
+        );
+        paint_treemap_layer(
+            to,
+            origin,
+            to.width,
+            to.height,
+            0.86 + 0.14 * t,
+            t,
+            hovered,
+            selected,
+            window,
+        );
+    } else {
+        // Go up: old shrinks and fades out, new contracts from slightly larger.
+        paint_treemap_layer(
+            from,
+            origin,
+            to.width,
+            to.height,
+            1.0 - 0.14 * t,
+            1.0 - t,
+            None,
+            None,
+            window,
+        );
+        paint_treemap_layer(
+            to,
+            origin,
+            to.width,
+            to.height,
+            1.18 - 0.18 * t,
+            t,
+            hovered,
+            selected,
+            window,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_treemap_layer(
+    layout: &TreemapLayout,
+    origin: Point<Pixels>,
+    target_w: f32,
+    target_h: f32,
+    scale: f32,
+    alpha: f32,
+    hovered: Option<NodeId>,
+    selected: Option<NodeId>,
+    window: &mut Window,
+) {
+    if alpha <= 0.01
+        || scale <= 0.01
+        || layout.width <= 0.0
+        || layout.height <= 0.0
+        || target_w <= 0.0
+        || target_h <= 0.0
+    {
+        return;
+    }
+    // Fit the source layout into the target viewport (the details panel may open
+    // or close while drilling), then zoom about the viewport center.
+    let fit_x = target_w / layout.width;
+    let fit_y = target_h / layout.height;
+    let cx = target_w * 0.5;
+    let cy = target_h * 0.5;
+    let border_color: Hsla = with_alpha(bg_chart(), alpha).into();
+
     for r in &layout.rects {
+        let bx = r.x * fit_x;
+        let by = r.y * fit_y;
+        let bw = r.w * fit_x;
+        let bh = r.h * fit_y;
+        let x = cx + (bx - cx) * scale;
+        let y = cy + (by - cy) * scale;
+        let w = bw * scale;
+        let h = bh * scale;
         let bounds = Bounds {
-            origin: point(origin.x + px(r.x), origin.y + px(r.y)),
-            size: size(px(r.w), px(r.h)),
+            origin: point(origin.x + px(x), origin.y + px(y)),
+            size: size(px(w), px(h)),
         };
         let mut color = r.color;
         if hovered == Some(r.node_id) || selected == Some(r.node_id) {
@@ -510,12 +681,12 @@ fn paint_treemap(
         window.paint_quad(quad(
             bounds,
             px(0.0),
-            color,
+            with_alpha(color, alpha),
             px(1.0),
             border_color,
             BorderStyle::Solid,
         ));
-        let header = r.header_height();
+        let header = r.header_height() * fit_y * scale;
         if header > 0.0 {
             let header_bounds = Bounds {
                 origin: bounds.origin,
@@ -524,7 +695,7 @@ fn paint_treemap(
             window.paint_quad(quad(
                 header_bounds,
                 px(0.0),
-                palette::darken(color, 0.6),
+                with_alpha(palette::darken(color, 0.6), alpha),
                 px(0.0),
                 border_color,
                 BorderStyle::Solid,

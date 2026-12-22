@@ -74,6 +74,8 @@ impl TreemapRect {
 #[derive(Clone, Debug, Default)]
 pub struct TreemapLayout {
     pub rects: Vec<TreemapRect>,
+    pub width: f32,
+    pub height: f32,
 }
 
 impl TreemapLayout {
@@ -81,7 +83,11 @@ impl TreemapLayout {
     /// Rectangles are emitted parent-first (pre-order), so hit testing can scan
     /// in reverse to find the deepest node under the cursor.
     pub fn compute(tree: &Tree, focus: NodeId, width: f32, height: f32) -> Self {
-        let mut layout = Self { rects: Vec::new() };
+        let mut layout = Self {
+            rects: Vec::new(),
+            width,
+            height,
+        };
         if width <= 0.0 || height <= 0.0 {
             return layout;
         }
@@ -483,6 +489,8 @@ mod tests {
         };
         let layout = TreemapLayout {
             rects: vec![small_dir],
+            width: 0.0,
+            height: 0.0,
         };
         assert_eq!(layout.rects[0].header_height(), 0.0);
         assert!(layout.label_candidates(10).is_empty());
