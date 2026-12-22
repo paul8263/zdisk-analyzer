@@ -4,8 +4,8 @@ use gpui::{AnyElement, Context, FontWeight, IntoElement, div, px};
 use crate::app::AppView;
 use crate::scan::ScanMode;
 use crate::ui::{
-    TOOLBAR_H, accent, bg_hover, bg_panel, border, button_base, text_muted, text_primary,
-    text_secondary, toggle_button,
+    TOOLBAR_H, accent, bg_hover, bg_panel, border, button_base, danger_button, text_muted,
+    text_primary, text_secondary, toggle_button,
 };
 use crate::viz::ViewMode;
 
@@ -71,6 +71,15 @@ pub fn render_toolbar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     }
 
     let mft_active = view.scan_mode != ScanMode::Standard;
+    let can_rescan = view.last_scan_path.is_some() && !scanning;
+    let scan_action = if scanning {
+        danger_button("scan-action", "停止", true)
+            .on_click(cx.listener(|view, _, _, cx| view.cancel_scan(cx)))
+    } else {
+        button_base("scan-action", "重新扫描", can_rescan).when(can_rescan, |el| {
+            el.on_click(cx.listener(|view, _, _, cx| view.rescan(cx)))
+        })
+    };
 
     let right = div()
         .flex()
@@ -82,19 +91,7 @@ pub fn render_toolbar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
             button_base("pick-folder", "选择文件夹", true)
                 .on_click(cx.listener(|view, _, _, cx| view.pick_folder(cx))),
         )
-        .child(
-            button_base(
-                "rescan",
-                "重新扫描",
-                view.last_scan_path.is_some() && !scanning,
-            )
-            .when(view.last_scan_path.is_some() && !scanning, |el| {
-                el.on_click(cx.listener(|view, _, _, cx| view.rescan(cx)))
-            }),
-        )
-        .child(button_base("stop", "停止", scanning).when(scanning, |el| {
-            el.on_click(cx.listener(|view, _, _, cx| view.cancel_scan(cx)))
-        }))
+        .child(scan_action)
         .child(div().w(px(1.0)).h(px(22.0)).bg(border()).flex_none())
         .child(
             toggle_button(
