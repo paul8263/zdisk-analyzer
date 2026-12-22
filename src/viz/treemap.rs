@@ -18,6 +18,9 @@ pub const INNER_INSET: f32 = 1.0;
 pub const MIN_RECURSE_W: f32 = 36.0;
 pub const MIN_RECURSE_H: f32 = 36.0;
 pub const MIN_RECURSE_AREA: f32 = 2000.0;
+/// Palette step between siblings; coprime with the palette size so up to 24
+/// siblings all get different, well-separated colors.
+const COLOR_SIBLING_STEP: usize = 11;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Rect {
@@ -44,7 +47,7 @@ pub struct TreemapRect {
     pub depth: u32,
     pub color: Rgba,
     pub is_dir: bool,
-    pub top_index: usize,
+    pub color_index: usize,
 }
 
 impl TreemapRect {
@@ -95,7 +98,7 @@ impl TreemapLayout {
         parent: NodeId,
         rect: Rect,
         depth: u32,
-        inherited_top: Option<usize>,
+        parent_color_index: Option<usize>,
     ) {
         if depth > MAX_DEPTH || rect.w < MIN_SIDE || rect.h < MIN_SIDE {
             return;
@@ -130,9 +133,16 @@ impl TreemapLayout {
         let mut placed = Vec::with_capacity(items.len());
         squarify(&items, rect, &mut placed);
 
+        let palette_len = palette::palette_len();
         for (index, (node_id, child_rect)) in placed.into_iter().enumerate() {
-            let top_index = inherited_top.unwrap_or(index);
-            let color = palette::color_for(top_index, depth);
+            // Siblings get distinct colors; deeper levels derive their colors
+            // from the parent's slot so every branch has its own palette and
+            // tiles never inherit the parent's hue.
+            let color_index = match parent_color_index {
+                None => index % palette_len,
+                Some(parent_index) => (parent_index + 1 + index * COLOR_SIBLING_STEP) % palette_len,
+            };
+            let color = palette::color_for(color_index, depth);
             let node = tree.node(node_id);
             let is_dir = node.is_dir();
             let visible =
@@ -147,7 +157,7 @@ impl TreemapLayout {
                     depth,
                     color,
                     is_dir,
-                    top_index,
+                    color_index,
                 });
             }
             if visible && is_dir && !node.children.is_empty() && depth < MAX_DEPTH {
@@ -166,7 +176,7 @@ impl TreemapLayout {
                     && inner.h >= MIN_RECURSE_H
                     && inner.area() >= MIN_RECURSE_AREA
                 {
-                    self.layout_children(tree, node_id, inner, depth + 1, Some(top_index));
+                    self.layout_children(tree, node_id, inner, depth + 1, Some(color_index));
                 }
             }
         }
@@ -452,12 +462,61 @@ mod tests {
             depth: 1,
             color: palette::base_color(0),
             is_dir: true,
-            top_index: 0,
+            color_index: 0,
         };
         let layout = TreemapLayout {
             rects: vec![small_dir],
         };
         assert_eq!(layout.rects[0].header_height(), 0.0);
         assert!(layout.label_candidates(10).is_empty());
+    }
+
+    #[test]
+    fn deeper_levels_use_distinct_colors() {
+        let dir = |name: &str, children: Vec<RawNode>| RawNode {
+            name: name.into(),
+            kind: NodeKind::Dir,
+            size: 0,
+            modified: None,
+            error_count: 0,
+            children,
+        };
+        let root = dir(
+            "root",
+            vec![
+                dir(
+                    "dir_a",
+                    vec![
+                        RawNode::file("a1.bin", 100, None),
+                        RawNode::file("a2.bin", 100, None),
+                    ],
+                ),
+                dir(
+                    "dir_b",
+                    vec![
+                        RawNode::file("b1.bin", 100, None),
+                        RawNode::file("b2.bin", 100, None),
+                    ],
+                ),
+            ],
+        );
+        let tree = Tree::from_raw(PathBuf::from(r"C:\data"), "data".to_string(), root);
+        let layout = TreemapLayout::compute(&tree, 0, 600.0, 400.0);
+        let dir_a = &layout.rects[0];
+        // Pre-order: dir_a, a1, a2, dir_b, b1, b2
+        let a1 = &layout.rects[1];
+        let a2 = &layout.rects[2];
+        let dir_b = &layout.rects[3];
+        assert_eq!(dir_a.depth, 1);
+        assert_eq!(dir_b.depth, 1);
+        assert_ne!(dir_a.color_index, dir_b.color_index);
+        assert_eq!(a1.depth, 2);
+        assert_eq!(a2.depth, 2);
+        assert_ne!(a1.color_index, a2.color_index);
+        // Children no longer inherit the parent directory's hue.
+        assert_ne!(a1.color_index, dir_a.color_index);
+        let rgb = |r: &TreemapRect| (r.color.r, r.color.g, r.color.b);
+        assert_ne!(rgb(a1), rgb(a2));
+        assert_ne!(rgb(a1), rgb(dir_a));
     }
 }

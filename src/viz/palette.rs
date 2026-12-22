@@ -1,9 +1,14 @@
 use gpui::Rgba;
 
-const PALETTE: [u32; 12] = [
+const PALETTE: [u32; 24] = [
     0x4E79A7, 0xF28E2B, 0xE15759, 0x76B7B2, 0x59A14F, 0xEDC948, 0xB07AA1, 0xFF9DA7, 0x9C755F,
-    0xBAB0AC, 0x86BCB6, 0xD372E8,
+    0xBAB0AC, 0x86BCB6, 0xD372E8, 0xA6CEE3, 0xFDB462, 0x8CD17D, 0xFB8072, 0xFFFFB3, 0xBEBADA,
+    0x80B1D3, 0xFCCDE5, 0xB3DE69, 0xCAB2D6, 0x8DD3C7, 0xFFED6F,
 ];
+
+pub fn palette_len() -> usize {
+    PALETTE.len()
+}
 
 pub fn base_color(index: usize) -> Rgba {
     let hex = PALETTE[index % PALETTE.len()];
@@ -15,12 +20,13 @@ pub fn base_color(index: usize) -> Rgba {
     }
 }
 
-/// Siblings under the focused node get distinct palette colors; deeper levels
-/// inherit the ancestor's hue with alternating lightness.
-pub fn color_for(top_index: usize, depth: u32) -> Rgba {
-    let base = base_color(top_index);
+/// Color for a sibling; `index` is the sibling's palette slot (already offset
+/// per level by the layout), and `depth` adds a slight lightness variation so
+/// parent and child tiles stay distinguishable.
+pub fn color_for(index: usize, depth: u32) -> Rgba {
+    let base = base_color(index);
     match depth % 4 {
-        2 => shade(base, 1.14),
+        2 => shade(base, 1.10),
         3 => shade(base, 0.84),
         _ => base,
     }
