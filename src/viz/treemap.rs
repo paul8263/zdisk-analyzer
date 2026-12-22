@@ -6,18 +6,20 @@ use crate::viz::palette;
 /// Minimum area (px²) of a tile that is rendered and labelled.
 pub const MIN_AREA: f32 = 32.0;
 pub const MIN_SIDE: f32 = 4.0;
-/// Maximum nesting level shown below the focused node.
-pub const MAX_DEPTH: u32 = 3;
 /// Maximum number of children laid out per directory (largest first).
 pub const MAX_CHILDREN: usize = 24;
 pub const HEADER_HEIGHT: f32 = 18.0;
 pub const HEADER_MIN_W: f32 = 36.0;
 pub const HEADER_MIN_H: f32 = 26.0;
 pub const INNER_INSET: f32 = 1.0;
-/// Only subdivide a directory when its inner area is at least this large.
-pub const MIN_RECURSE_W: f32 = 36.0;
-pub const MIN_RECURSE_H: f32 = 36.0;
-pub const MIN_RECURSE_AREA: f32 = 2000.0;
+/// Only subdivide a directory when its inner area is at least this large, so the
+/// displayed nesting depth follows the space a directory actually occupies.
+pub const MIN_RECURSE_W: f32 = 48.0;
+pub const MIN_RECURSE_H: f32 = 48.0;
+pub const MIN_RECURSE_AREA: f32 = 3000.0;
+/// A directory at least this large still shows its largest children when every
+/// individual child is too small to meet `MIN_AREA`.
+const MIN_FALLBACK_AREA: f32 = MIN_RECURSE_AREA * 4.0;
 /// Palette step between siblings; coprime with the palette size so up to 24
 /// siblings all get different, well-separated colors.
 const COLOR_SIBLING_STEP: usize = 11;
@@ -109,7 +111,7 @@ impl TreemapLayout {
         depth: u32,
         parent_color_index: Option<usize>,
     ) {
-        if depth > MAX_DEPTH || rect.w < MIN_SIDE || rect.h < MIN_SIDE {
+        if rect.w < MIN_SIDE || rect.h < MIN_SIDE {
             return;
         }
         let all: Vec<(NodeId, f64)> = tree
@@ -130,14 +132,22 @@ impl TreemapLayout {
             return;
         }
         // Hide children too small to be seen; the remaining ones fill the rect.
-        let min_size = total * (MIN_AREA as f64) / rect_area;
-        let mut items: Vec<(NodeId, f64)> =
-            all.into_iter().filter(|item| item.1 >= min_size).collect();
-        if items.is_empty() {
-            return;
-        }
+        let mut items = all;
         items.sort_by(|a, b| b.1.total_cmp(&a.1));
         items.truncate(MAX_CHILDREN);
+        let min_size = total * (MIN_AREA as f64) / rect_area;
+        let kept: Vec<(NodeId, f64)> = items
+            .iter()
+            .copied()
+            .filter(|item| item.1 >= min_size)
+            .collect();
+        if !kept.is_empty() {
+            items = kept;
+        } else if rect.area() < MIN_FALLBACK_AREA {
+            // Every child is tiny and the directory itself has little room: leave
+            // it as a single terminal tile instead of drawing noise.
+            return;
+        }
 
         let mut placed = Vec::with_capacity(items.len());
         squarify(&items, rect, &mut placed);
@@ -171,7 +181,7 @@ impl TreemapLayout {
                     is_terminal: false,
                 });
                 let mut has_children_shown = false;
-                if is_dir && !node.children.is_empty() && depth < MAX_DEPTH {
+                if is_dir && !node.children.is_empty() {
                     let header = if child_rect.w >= HEADER_MIN_W && child_rect.h >= HEADER_MIN_H {
                         HEADER_HEIGHT
                     } else {
@@ -440,7 +450,7 @@ mod tests {
     }
 
     #[test]
-    fn depth_is_capped() {
+    fn nesting_follows_available_area() {
         let mut node = RawNode::file("leaf.bin", 100, None);
         for i in 0..8 {
             node = RawNode {
@@ -453,14 +463,57 @@ mod tests {
             };
         }
         let tree = tree_from(vec![node]);
-        let layout = TreemapLayout::compute(&tree, 0, 900.0, 700.0);
-        assert!(layout.rects.iter().all(|r| r.depth <= MAX_DEPTH));
-        assert_eq!(layout.rects.iter().map(|r| r.depth).max(), Some(MAX_DEPTH));
-        for r in &layout.rects {
-            if r.is_dir {
-                assert_eq!(r.is_terminal, r.depth == MAX_DEPTH);
-            }
-        }
+        let large = TreemapLayout::compute(&tree, 0, 900.0, 700.0);
+        // Large tiles keep subdividing instead of stopping at a fixed depth.
+        assert_eq!(large.rects.iter().map(|r| r.depth).max(), Some(9));
+        assert!(large.rects.iter().filter(|r| r.is_dir).all(|r| !r.is_terminal));
+
+        let small = TreemapLayout::compute(&tree, 0, 120.0, 100.0);
+        assert!(small.rects.iter().map(|r| r.depth).max().unwrap() < 9);
+        assert!(small.rects.iter().any(|r| r.is_dir && r.is_terminal));
+    }
+
+    #[test]
+    fn large_dir_with_many_tiny_files_shows_top_children() {
+        let sizes: Vec<u64> = (0..10_000).map(|_| 1).collect();
+        let dir = RawNode {
+            name: "many".into(),
+            kind: NodeKind::Dir,
+            size: 0,
+            modified: None,
+            error_count: 0,
+            children: files(&sizes),
+        };
+        let tree = tree_from(vec![dir]);
+        let layout = TreemapLayout::compute(&tree, 0, 600.0, 400.0);
+        assert_eq!(layout.rects.len(), 1 + MAX_CHILDREN);
+        assert!(!layout.rects[0].is_terminal);
+    }
+
+    #[test]
+    fn small_dir_with_children_stays_terminal() {
+        let dir = RawNode {
+            name: "tiny".into(),
+            kind: NodeKind::Dir,
+            size: 0,
+            modified: None,
+            error_count: 0,
+            children: vec![RawNode::file("inner.bin", 10, None)],
+        };
+        let tree = tree_from(vec![RawNode::file("big.bin", 990, None), dir]);
+        let layout = TreemapLayout::compute(&tree, 0, 300.0, 200.0);
+        let tiny = layout
+            .rects
+            .iter()
+            .find(|r| tree.node(r.node_id).name.as_ref() == "tiny")
+            .expect("tiny dir is drawn");
+        assert!(tiny.is_terminal);
+        assert!(
+            layout
+                .rects
+                .iter()
+                .all(|r| tree.node(r.node_id).name.as_ref() != "inner.bin")
+        );
     }
 
     #[test]
