@@ -69,10 +69,11 @@ impl RawNode {
 }
 
 pub fn extension_of(name: &str) -> Option<String> {
-    Path::new(name)
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .filter(|e| !e.is_empty())
+    let dot = name.rfind('.')?;
+    if dot == 0 || dot + 1 == name.len() {
+        return None;
+    }
+    Some(name[dot + 1..].to_lowercase())
 }
 
 pub fn root_display_name(path: &Path) -> String {
@@ -158,6 +159,7 @@ impl Tree {
 
     /// Add a child node directly to the arena. Directory sizes are filled in
     /// later by [`Tree::aggregate`].
+    #[allow(dead_code)]
     pub fn add_child(
         &mut self,
         parent: NodeId,
@@ -183,6 +185,38 @@ impl Tree {
         id
     }
 
+    /// Add a node without attaching it to a parent yet. Call
+    /// [`Tree::attach_child`] once the parent is known, then aggregate with
+    /// [`Tree::aggregate_from_root`].
+    pub fn add_detached(
+        &mut self,
+        name: impl Into<Box<str>>,
+        kind: NodeKind,
+        size: u64,
+        modified: Option<u64>,
+    ) -> NodeId {
+        let is_dir = matches!(kind, NodeKind::Dir);
+        let id = self.nodes.len() as NodeId;
+        self.nodes.push(Node {
+            parent: None,
+            name: name.into(),
+            size: if is_dir { 0 } else { size },
+            kind,
+            file_count: if is_dir { 0 } else { 1 },
+            dir_count: if is_dir { 1 } else { 0 },
+            error_count: 0,
+            modified,
+            children: Vec::new(),
+        });
+        id
+    }
+
+    /// Attach a previously detached node to `parent`.
+    pub fn attach_child(&mut self, parent: NodeId, child: NodeId) {
+        self.nodes[child as usize].parent = Some(parent);
+        self.nodes[parent as usize].children.push(child);
+    }
+
     /// Aggregate child sizes/counts upward. Nodes must be in pre-order
     /// (every parent id is smaller than all of its descendants), which is
     /// guaranteed by `from_raw` and `add_child`. Call once after building.
@@ -206,6 +240,42 @@ impl Tree {
         }
         self.nodes[0].dir_count += 1;
         self.total_errors = self.nodes[0].error_count as u64;
+    }
+
+    /// Aggregate sizes/counts from the root, so node ids need not be in
+    /// parent-before-child order. Only nodes reachable from the root take part.
+    /// Returns the number of detached/unreachable nodes.
+    pub fn aggregate_from_root(&mut self) -> usize {
+        let mut order = Vec::with_capacity(self.nodes.len());
+        let mut stack = vec![self.root];
+        while let Some(id) = stack.pop() {
+            order.push(id);
+            stack.extend_from_slice(&self.nodes[id as usize].children);
+        }
+        for &id in order.iter().rev() {
+            if id == self.root {
+                continue;
+            }
+            let (parent, size, files, dirs, errors) = {
+                let node = &self.nodes[id as usize];
+                (
+                    node.parent
+                        .expect("reachable non-root node must have a parent"),
+                    node.size,
+                    node.file_count,
+                    node.dir_count,
+                    node.error_count,
+                )
+            };
+            let parent_node = &mut self.nodes[parent as usize];
+            parent_node.size += size;
+            parent_node.file_count += files;
+            parent_node.dir_count += dirs;
+            parent_node.error_count += errors;
+        }
+        self.nodes[0].dir_count += 1;
+        self.total_errors = self.nodes[0].error_count as u64;
+        self.nodes.len() - order.len()
     }
 
     pub fn node(&self, id: NodeId) -> &Node {
@@ -434,5 +504,49 @@ mod tests {
         assert_eq!(extension_of("Photo.JPG").as_deref(), Some("jpg"));
         assert_eq!(extension_of("README"), None);
         assert_eq!(extension_of(".gitignore"), None);
+    }
+
+    #[test]
+    fn detached_nodes_link_in_any_order_and_aggregate() {
+        let mut tree = Tree::new(PathBuf::from(r"C:\data"), "data".to_string());
+        // Create the child before its parent so parent ids are not smaller.
+        let nested = tree.add_detached(
+            "b.txt",
+            NodeKind::File {
+                ext: Some("txt".into()),
+            },
+            40,
+            None,
+        );
+        let sub = tree.add_detached("sub", NodeKind::Dir, 0, None);
+        let file = tree.add_detached(
+            "a.bin",
+            NodeKind::File {
+                ext: Some("bin".into()),
+            },
+            100,
+            None,
+        );
+        let _orphan = tree.add_detached(
+            "orphan.bin",
+            NodeKind::File {
+                ext: Some("bin".into()),
+            },
+            999,
+            None,
+        );
+        tree.attach_child(sub, nested);
+        tree.attach_child(tree.root, sub);
+        tree.attach_child(tree.root, file);
+
+        let unreachable = tree.aggregate_from_root();
+        assert_eq!(unreachable, 1);
+        tree.sort_children();
+        let root = tree.root_node();
+        assert_eq!(root.size, 140);
+        assert_eq!(root.file_count, 2);
+        assert_eq!(root.dir_count, 2); // root + sub
+        assert_eq!(tree.node(sub).size, 40);
+        assert_eq!(tree.path_of(nested), PathBuf::from(r"C:\data\sub\b.txt"));
     }
 }
