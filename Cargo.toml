@@ -30,6 +30,10 @@ ntfs-reader = "0.6"
 [profile.dev.package."*"]
 opt-level = 2
 
+[profile.release]
+strip = true
+lto = "thin"
+
 # gpui-macros 0.3.0 uses the nightly-only `str::trim_prefix`; patch it to the
 # stable equivalent so the app builds on stable Rust.
 [patch.crates-io]

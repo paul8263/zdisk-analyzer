@@ -24,6 +24,18 @@ cargo run --release
 cargo run --release -- D:\projects\zdisk-analyzer
 ```
 
+### 便携版
+
+`.cargo/config.toml` 为 `x86_64-pc-windows-msvc` 启用了 `+crt-static`，
+release 构建会静态链接 MSVC 运行时，生成的单个 exe 无需安装 VC++ 运行库即可运行。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-portable.ps1
+```
+
+脚本会构建 release 版本，并在 `dist/` 下生成
+`zdisk-analyzer-<version>-windows-x64-portable.zip`（包含 `zdisk-analyzer.exe` 与 `README.md`）。
+
 运行测试：
 
 ```bash

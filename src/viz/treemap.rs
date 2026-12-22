@@ -3,12 +3,21 @@ use gpui::Rgba;
 use crate::scan::tree::{NodeId, Tree};
 use crate::viz::palette;
 
-pub const MIN_AREA: f32 = 4.0;
-pub const HEADER_HEIGHT: f32 = 16.0;
-pub const HEADER_MIN_W: f32 = 48.0;
-pub const HEADER_MIN_H: f32 = 28.0;
+/// Minimum area (px²) of a tile that is rendered and labelled.
+pub const MIN_AREA: f32 = 32.0;
+pub const MIN_SIDE: f32 = 4.0;
+/// Maximum nesting level shown below the focused node.
+pub const MAX_DEPTH: u32 = 3;
+/// Maximum number of children laid out per directory (largest first).
+pub const MAX_CHILDREN: usize = 24;
+pub const HEADER_HEIGHT: f32 = 18.0;
+pub const HEADER_MIN_W: f32 = 36.0;
+pub const HEADER_MIN_H: f32 = 26.0;
 pub const INNER_INSET: f32 = 1.0;
-pub const MAX_DEPTH: u32 = 12;
+/// Only subdivide a directory when its inner area is at least this large.
+pub const MIN_RECURSE_W: f32 = 36.0;
+pub const MIN_RECURSE_H: f32 = 36.0;
+pub const MIN_RECURSE_AREA: f32 = 2000.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Rect {
@@ -88,10 +97,10 @@ impl TreemapLayout {
         depth: u32,
         inherited_top: Option<usize>,
     ) {
-        if depth > MAX_DEPTH || rect.w < 2.0 || rect.h < 2.0 {
+        if depth > MAX_DEPTH || rect.w < MIN_SIDE || rect.h < MIN_SIDE {
             return;
         }
-        let mut items: Vec<(NodeId, f64)> = tree
+        let all: Vec<(NodeId, f64)> = tree
             .node(parent)
             .children
             .iter()
@@ -100,10 +109,23 @@ impl TreemapLayout {
                 (size > 0).then_some((id, size as f64))
             })
             .collect();
+        if all.is_empty() {
+            return;
+        }
+        let total: f64 = all.iter().map(|item| item.1).sum();
+        let rect_area = rect.area() as f64;
+        if total <= 0.0 || rect_area <= 0.0 {
+            return;
+        }
+        // Hide children too small to be seen; the remaining ones fill the rect.
+        let min_size = total * (MIN_AREA as f64) / rect_area;
+        let mut items: Vec<(NodeId, f64)> =
+            all.into_iter().filter(|item| item.1 >= min_size).collect();
         if items.is_empty() {
             return;
         }
         items.sort_by(|a, b| b.1.total_cmp(&a.1));
+        items.truncate(MAX_CHILDREN);
 
         let mut placed = Vec::with_capacity(items.len());
         squarify(&items, rect, &mut placed);
@@ -114,7 +136,7 @@ impl TreemapLayout {
             let node = tree.node(node_id);
             let is_dir = node.is_dir();
             let visible =
-                child_rect.w >= 1.0 && child_rect.h >= 1.0 && child_rect.area() >= MIN_AREA;
+                child_rect.w >= 1.0 && child_rect.h >= 1.0 && child_rect.area() >= MIN_AREA * 0.5;
             if visible {
                 self.rects.push(TreemapRect {
                     node_id,
@@ -128,7 +150,7 @@ impl TreemapLayout {
                     top_index,
                 });
             }
-            if visible && is_dir && !node.children.is_empty() {
+            if visible && is_dir && !node.children.is_empty() && depth < MAX_DEPTH {
                 let header = if child_rect.w >= HEADER_MIN_W && child_rect.h >= HEADER_MIN_H {
                     HEADER_HEIGHT
                 } else {
@@ -140,7 +162,10 @@ impl TreemapLayout {
                     w: child_rect.w - INNER_INSET * 2.0,
                     h: child_rect.h - header - INNER_INSET * 2.0,
                 };
-                if inner.w > 1.0 && inner.h > 1.0 {
+                if inner.w >= MIN_RECURSE_W
+                    && inner.h >= MIN_RECURSE_H
+                    && inner.area() >= MIN_RECURSE_AREA
+                {
                     self.layout_children(tree, node_id, inner, depth + 1, Some(top_index));
                 }
             }
@@ -153,11 +178,19 @@ impl TreemapLayout {
     }
 
     /// Rectangles that are large enough to carry a text label, largest first.
+    /// Directories are only labelled when they have a visible header strip, so
+    /// their label never spills over the children drawn underneath.
     pub fn label_candidates(&self, limit: usize) -> Vec<&TreemapRect> {
         let mut candidates: Vec<&TreemapRect> = self
             .rects
             .iter()
-            .filter(|r| r.w >= 56.0 && r.h >= 22.0)
+            .filter(|r| {
+                if r.is_dir {
+                    r.header_height() > 0.0 && r.w >= 64.0
+                } else {
+                    r.w >= 64.0 && r.h >= 20.0
+                }
+            })
             .collect();
         candidates.sort_by(|a, b| b.area().total_cmp(&a.area()));
         candidates.truncate(limit);
@@ -377,5 +410,54 @@ mod tests {
         let tree = tree_from(files(&sizes));
         let layout = TreemapLayout::compute(&tree, 0, 60.0, 60.0);
         assert!(layout.rects.is_empty(), "{} rects", layout.rects.len());
+    }
+
+    #[test]
+    fn depth_is_capped() {
+        let mut node = RawNode::file("leaf.bin", 100, None);
+        for i in 0..8 {
+            node = RawNode {
+                name: format!("d{i}").into(),
+                kind: NodeKind::Dir,
+                size: 0,
+                modified: None,
+                error_count: 0,
+                children: vec![node],
+            };
+        }
+        let tree = tree_from(vec![node]);
+        let layout = TreemapLayout::compute(&tree, 0, 900.0, 700.0);
+        assert!(layout.rects.iter().all(|r| r.depth <= MAX_DEPTH));
+        assert_eq!(layout.rects.iter().map(|r| r.depth).max(), Some(MAX_DEPTH));
+    }
+
+    #[test]
+    fn child_count_and_tile_size_are_bounded() {
+        let sizes: Vec<u64> = (0..500).map(|i| (i + 1) as u64).collect();
+        let tree = tree_from(files(&sizes));
+        let layout = TreemapLayout::compute(&tree, 0, 800.0, 600.0);
+        assert!(!layout.rects.is_empty());
+        assert!(layout.rects.len() <= MAX_CHILDREN);
+        assert!(layout.rects.iter().all(|r| r.area() >= MIN_AREA * 0.5));
+    }
+
+    #[test]
+    fn directory_labels_require_a_header() {
+        let small_dir = TreemapRect {
+            node_id: 0,
+            x: 0.0,
+            y: 0.0,
+            w: 40.0,
+            h: 24.0,
+            depth: 1,
+            color: palette::base_color(0),
+            is_dir: true,
+            top_index: 0,
+        };
+        let layout = TreemapLayout {
+            rects: vec![small_dir],
+        };
+        assert_eq!(layout.rects[0].header_height(), 0.0);
+        assert!(layout.label_candidates(10).is_empty());
     }
 }

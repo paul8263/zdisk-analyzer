@@ -155,51 +155,76 @@ pub fn render_chart(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .child(canvas(move |_, _, _| {}, paint).size_full());
 
     // Labels for large treemap tiles, drawn as absolutely positioned divs over
-    // the canvas.
+    // the canvas. Labels use a fixed 14px line height and stay inside their tile:
+    // directory names live in the header strip only, file names/sizes are only
+    // drawn when the tile has room for them.
     if let (Some(tree), Some(ChartLayout::Treemap(l))) = (view.tree.as_ref(), layout.as_ref()) {
         for rect in l.label_candidates(80) {
             let node = tree.node(rect.node_id);
-            let header = rect.header_height();
-            let top = if header > 0.0 {
-                rect.y + 1.0
-            } else {
-                rect.y + 2.0
-            };
             let width = (rect.w - 8.0).max(0.0);
             if width < 24.0 {
                 continue;
             }
-            let color = label_color(rect.color);
-            let show_size = rect.h >= 40.0 && width >= 48.0;
-            container = container.child(
-                div()
-                    .absolute()
-                    .left(px(rect.x + 4.0))
-                    .top(px(top))
-                    .w(px(width))
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(color)
-                            .whitespace_nowrap()
-                            .truncate()
-                            .child(node.name.to_string()),
-                    )
-                    .when(show_size, |el| {
-                        el.child(
+            if rect.is_dir {
+                let header = rect.header_height();
+                if header <= 0.0 {
+                    continue;
+                }
+                let color = label_color(palette::darken(rect.color, 0.6));
+                container = container.child(
+                    div()
+                        .absolute()
+                        .left(px(rect.x + 4.0))
+                        .top(px(rect.y + 2.0))
+                        .w(px(width))
+                        .h(px(header - 3.0))
+                        .overflow_hidden()
+                        .child(
                             div()
                                 .text_xs()
-                                .text_color(color.opacity(0.78))
+                                .line_height(px(14.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(color)
                                 .whitespace_nowrap()
                                 .truncate()
-                                .child(format_bytes(node.size)),
+                                .child(node.name.to_string()),
+                        ),
+                );
+            } else {
+                let color = label_color(rect.color);
+                let show_size = rect.h >= 38.0 && width >= 64.0;
+                container = container.child(
+                    div()
+                        .absolute()
+                        .left(px(rect.x + 4.0))
+                        .top(px(rect.y + 2.0))
+                        .w(px(width))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_xs()
+                                .line_height(px(14.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(color)
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(node.name.to_string()),
                         )
-                    }),
-            );
+                        .when(show_size, |el| {
+                            el.child(
+                                div()
+                                    .text_xs()
+                                    .line_height(px(14.0))
+                                    .text_color(color.opacity(0.78))
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .child(format_bytes(node.size)),
+                            )
+                        }),
+                );
+            }
         }
     }
 

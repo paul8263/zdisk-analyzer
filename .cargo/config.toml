@@ -1,0 +1,4 @@
+# Statically link the MSVC runtime so the release executable is a single
+# self-contained portable file with no VC++ redistributable requirement.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
