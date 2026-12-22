@@ -57,6 +57,8 @@ pub struct AppView {
     pub tree_revision: u64,
     pub focus: NodeId,
     pub hovered: Option<NodeId>,
+    /// Cursor position in chart-local coordinates while hovering a tile.
+    pub hover_pos: Option<(f32, f32)>,
     pub selected: Option<NodeId>,
     pub view_mode: ViewMode,
     pub scan_mode: ScanMode,
@@ -85,6 +87,7 @@ impl AppView {
             tree_revision: 0,
             focus: 0,
             hovered: None,
+            hover_pos: None,
             selected: None,
             view_mode: ViewMode::Treemap,
             scan_mode: if is_admin {
@@ -174,6 +177,7 @@ impl AppView {
         }
         self.last_scan_path = Some(path.clone());
         self.hovered = None;
+        self.hover_pos = None;
         self.selected = None;
         self.confirm_delete = None;
         self.scan_state = ScanState::Scanning {
@@ -295,6 +299,7 @@ impl AppView {
                 self.tree_revision += 1;
                 self.focus = 0;
                 self.hovered = None;
+                self.hover_pos = None;
                 self.selected = None;
                 self.scan_cancel = None;
                 self.scan_state = ScanState::Finished { mode, elapsed };
@@ -515,6 +520,7 @@ impl AppView {
             .is_some_and(|h| !tree.is_ancestor(tree.root, h))
         {
             self.hovered = None;
+            self.hover_pos = None;
         }
         self.tree_revision += 1;
         *self.chart_state.borrow_mut() = ChartState::default();
@@ -578,7 +584,7 @@ impl Render for AppView {
 
         let toolbar_el = toolbar::render_toolbar(self, cx);
         let sidebar_el = sidebar::render_sidebar(self, cx);
-        let chart_el = chart::render_chart(self, cx);
+        let chart_el = chart::render_chart(self, cx, chart_w, chart_h);
         let status_el = status_bar::render_status_bar(self, cx);
 
         let mut root = div()

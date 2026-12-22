@@ -107,7 +107,12 @@ fn label_color(color: Rgba) -> Rgba {
     }
 }
 
-pub fn render_chart(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+pub fn render_chart(
+    view: &AppView,
+    cx: &mut Context<AppView>,
+    chart_w: f32,
+    chart_h: f32,
+) -> AnyElement {
     let layout = view.chart_state.borrow().layout.clone();
     let hovered = view.hovered;
     let selected = view.selected;
@@ -133,14 +138,17 @@ pub fn render_chart(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .bg(bg_chart())
         .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _window, cx| {
             let hit = node_at(view, event.position);
-            if view.hovered != hit {
+            let new_pos = hit.map(|_| local_point(view, event.position));
+            if view.hovered != hit || view.hover_pos != new_pos {
                 view.hovered = hit;
+                view.hover_pos = new_pos;
                 cx.notify();
             }
         }))
         .on_mouse_exit(cx.listener(|view, _event: &MouseExitEvent, _window, cx| {
-            if view.hovered.is_some() {
+            if view.hovered.is_some() || view.hover_pos.is_some() {
                 view.hovered = None;
+                view.hover_pos = None;
                 cx.notify();
             }
         }))
@@ -293,18 +301,49 @@ pub fn render_chart(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         );
     }
 
-    // Hover tooltip.
+    // Hover tooltip, anchored to the cursor and flipped away from the chart
+    // edges so it never covers a fixed corner of the chart.
     if let (Some(hid), Some(tree)) = (hovered, view.tree.as_ref())
         && let Some(node) = tree.nodes.get(hid as usize)
     {
         let focus_size = tree.node(view.focus).size.max(1);
         let pct = format_percent(node.size, focus_size);
+        let name_line = node.name.to_string();
+        let size_line = format!("{} · {}", format_bytes(node.size), pct);
+        let path_line = tree.path_of(hid).display().to_string();
+
+        let text_w = |text: &str, ascii: f32, wide: f32| -> f32 {
+            text.chars()
+                .map(|c| if c.is_ascii() { ascii } else { wide })
+                .sum()
+        };
+        let est_w = (text_w(&name_line, 8.5, 14.0)
+            .max(text_w(&size_line, 7.0, 12.0))
+            .max(text_w(&path_line, 7.0, 12.0))
+            + 28.0)
+            .clamp(190.0, 420.0);
+        let est_h = 78.0;
+        let offset = 14.0;
+        let (mx, my) = view.hover_pos.unwrap_or((12.0, 12.0));
+
+        let mut left = mx + offset;
+        if left + est_w > chart_w - 8.0 {
+            left = mx - offset - est_w;
+        }
+        let left = left.clamp(8.0, (chart_w - est_w - 8.0).max(8.0));
+
+        let mut top = my + offset;
+        if top + est_h > chart_h - 8.0 {
+            top = my - offset - est_h;
+        }
+        let top = top.clamp(8.0, (chart_h - est_h - 8.0).max(8.0));
+
         container = container.child(
             div()
                 .absolute()
-                .left(px(12.0))
-                .top(px(12.0))
-                .max_w(px(560.0))
+                .left(px(left))
+                .top(px(top))
+                .w(px(est_w))
                 .px_3()
                 .py_2()
                 .rounded_md()
@@ -317,24 +356,30 @@ pub fn render_chart(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .child(
                     div()
                         .text_sm()
+                        .line_height(px(18.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(text_primary())
                         .whitespace_nowrap()
                         .truncate()
-                        .child(node.name.to_string()),
+                        .child(name_line),
                 )
-                .child(div().text_xs().text_color(text_secondary()).child(format!(
-                    "{} · {}",
-                    format_bytes(node.size),
-                    pct
-                )))
                 .child(
                     div()
                         .text_xs()
+                        .line_height(px(16.0))
+                        .text_color(text_secondary())
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(size_line),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .line_height(px(16.0))
                         .text_color(text_muted())
                         .whitespace_nowrap()
                         .truncate()
-                        .child(tree.path_of(hid).display().to_string()),
+                        .child(path_line),
                 ),
         );
     }
