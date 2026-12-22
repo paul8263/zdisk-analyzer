@@ -23,7 +23,8 @@ fn render_expanded(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .flex_row()
         .items_center()
         .justify_between()
-        .px_4()
+        .pl(px(48.0))
+        .pr(px(16.0))
         .pt_4()
         .pb_2()
         .child(
@@ -48,20 +49,30 @@ fn render_expanded(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                         .hover(|s| s.text_color(text_primary()))
                         .on_click(cx.listener(|view, _, _, cx| view.refresh_drives(cx)))
                         .child("刷新"),
-                )
-                .child(
-                    div()
-                        .id("sidebar-collapse")
-                        .text_xs()
-                        .text_color(text_secondary())
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(text_primary()))
-                        .on_click(
-                            cx.listener(|view, _, _, cx| view.set_sidebar_expanded(false, cx)),
-                        )
-                        .child("« 收起"),
                 ),
         );
+
+    // The collapse button sits where the expand button of the collapsed rail
+    // appears, so toggling the sidebar keeps the button under the cursor.
+    let collapse_button = div()
+        .absolute()
+        .left(px(8.0))
+        .top(px(12.0))
+        .id("sidebar-collapse")
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(32.0))
+        .rounded_md()
+        .border_1()
+        .border_color(border())
+        .bg(bg_panel_alt())
+        .text_sm()
+        .text_color(text_secondary())
+        .cursor_pointer()
+        .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
+        .on_click(cx.listener(|view, _, _, cx| view.set_sidebar_expanded(false, cx)))
+        .child("«");
 
     let mut list = div().flex().flex_col().gap_1().px_2();
     if view.drives.is_empty() {
@@ -149,6 +160,7 @@ fn render_expanded(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     }
 
     let mut column = div()
+        .relative()
         .w(px(SIDEBAR_W))
         .h_full()
         .flex_none()
@@ -157,6 +169,7 @@ fn render_expanded(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .bg(bg_panel())
         .border_r_1()
         .border_color(border())
+        .child(collapse_button)
         .child(header)
         .child(list);
 
