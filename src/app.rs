@@ -72,7 +72,6 @@ pub struct AppView {
     pub chart_state: Rc<RefCell<ChartState>>,
     pub sunburst_anim: Option<chart::SunburstAnim>,
     pub treemap_anim: Option<chart::TreemapAnim>,
-    pub next_anim_id: u64,
     pub last_scan_path: Option<PathBuf>,
     pub sidebar_expanded: bool,
     pub focus_handle: FocusHandle,
@@ -108,7 +107,6 @@ impl AppView {
             chart_state: Rc::new(RefCell::new(ChartState::default())),
             sunburst_anim: None,
             treemap_anim: None,
-            next_anim_id: 0,
             last_scan_path: None,
             // Expanded by default takes too much space; start as a compact rail.
             sidebar_expanded: false,
@@ -590,50 +588,26 @@ impl Render for AppView {
             - if show_details { DETAILS_W } else { 0.0 })
         .max(1.0);
         let chart_h = (f32::from(viewport.height) - TOOLBAR_H - STATUS_H).max(1.0);
-        if let Some(anim_id) = chart::ensure_layout(self, chart_w, chart_h) {
-            cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(16))
-                        .await;
-                    let done = this
-                        .update(cx, |view, cx| {
-                            let sunburst =
-                                view.sunburst_anim.as_ref().is_some_and(|a| a.id == anim_id);
-                            let treemap =
-                                view.treemap_anim.as_ref().is_some_and(|a| a.id == anim_id);
-                            if !sunburst && !treemap {
-                                return true;
-                            }
-                            let finished = (sunburst
-                                && view.sunburst_anim.as_ref().is_some_and(|a| {
-                                    a.start.elapsed() >= chart::SUNBURST_ANIM_DURATION
-                                }))
-                                || (treemap
-                                    && view.treemap_anim.as_ref().is_some_and(|a| {
-                                        a.start.elapsed() >= chart::TREEMAP_ANIM_DURATION
-                                    }));
-                            if finished {
-                                if sunburst {
-                                    view.sunburst_anim = None;
-                                }
-                                if treemap {
-                                    view.treemap_anim = None;
-                                }
-                                cx.notify();
-                                true
-                            } else {
-                                cx.notify();
-                                false
-                            }
-                        })
-                        .unwrap_or(true);
-                    if done {
-                        break;
-                    }
-                }
-            })
-            .detach();
+        chart::ensure_layout(self, chart_w, chart_h);
+        // Drop finished transitions, then request the next frame from the display
+        // loop so the animation stays locked to the refresh rate instead of a
+        // background timer.
+        if self
+            .sunburst_anim
+            .as_ref()
+            .is_some_and(|a| a.start.elapsed() >= chart::SUNBURST_ANIM_DURATION)
+        {
+            self.sunburst_anim = None;
+        }
+        if self
+            .treemap_anim
+            .as_ref()
+            .is_some_and(|a| a.start.elapsed() >= chart::TREEMAP_ANIM_DURATION)
+        {
+            self.treemap_anim = None;
+        }
+        if self.sunburst_anim.is_some() || self.treemap_anim.is_some() {
+            window.request_animation_frame();
         }
 
         let toolbar_el = toolbar::render_toolbar(self, cx);

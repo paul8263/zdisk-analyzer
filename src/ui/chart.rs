@@ -45,7 +45,6 @@ pub const TREEMAP_ANIM_DURATION: Duration = Duration::from_millis(260);
 /// Active expand/collapse transition between two sunburst layouts.
 #[derive(Clone)]
 pub struct SunburstAnim {
-    pub id: u64,
     pub from: Rc<SunburstLayout>,
     pub to: Rc<SunburstLayout>,
     pub start: Instant,
@@ -56,7 +55,6 @@ pub struct SunburstAnim {
 /// Active zoom transition between two treemap layouts.
 #[derive(Clone)]
 pub struct TreemapAnim {
-    pub id: u64,
     pub from: Rc<TreemapLayout>,
     pub to: Rc<TreemapLayout>,
     pub start: Instant,
@@ -68,8 +66,9 @@ pub struct TreemapAnim {
 }
 
 /// Recompute the chart layout if the tree, focus, view mode or chart size
-/// changed. Returns the id of a newly started chart transition, if any.
-pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) -> Option<u64> {
+/// changed, starting a chart transition when the focus moved between
+/// ancestor and descendant.
+pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) {
     let Some(tree) = view.tree.clone() else {
         let mut state = view.chart_state.borrow_mut();
         state.layout = None;
@@ -77,7 +76,7 @@ pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) -> Option<u64>
         drop(state);
         view.sunburst_anim = None;
         view.treemap_anim = None;
-        return None;
+        return;
     };
     let key = ChartKey {
         revision: view.tree_revision,
@@ -89,7 +88,7 @@ pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) -> Option<u64>
     let (old_key, old_layout) = {
         let state = view.chart_state.borrow();
         if state.key == Some(key) && state.layout.is_some() {
-            return None;
+            return;
         }
         (state.key, state.layout.clone())
     };
@@ -104,7 +103,6 @@ pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) -> Option<u64>
 
     view.sunburst_anim = None;
     view.treemap_anim = None;
-    let mut started = None;
     if let (Some(old_key), Some(old_layout)) = (old_key, old_layout)
         && old_key.revision == key.revision
         && old_key.mode == key.mode
@@ -118,18 +116,14 @@ pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) -> Option<u64>
             0.0
         };
         if direction != 0.0 {
-            view.next_anim_id += 1;
-            let id = view.next_anim_id;
             match (old_layout, &layout) {
                 (ChartLayout::Sunburst(old), ChartLayout::Sunburst(new_layout)) => {
                     view.sunburst_anim = Some(SunburstAnim {
-                        id,
                         from: old,
                         to: new_layout.clone(),
                         start: Instant::now(),
                         direction,
                     });
-                    started = Some(id);
                 }
                 (ChartLayout::Treemap(old), ChartLayout::Treemap(new_layout)) => {
                     let anchor = if direction > 0.0 {
@@ -144,14 +138,12 @@ pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) -> Option<u64>
                         h: r.h,
                     });
                     view.treemap_anim = Some(TreemapAnim {
-                        id,
                         from: old,
                         to: new_layout.clone(),
                         start: Instant::now(),
                         direction,
                         anchor,
                     });
-                    started = Some(id);
                 }
                 _ => {}
             }
@@ -161,7 +153,6 @@ pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) -> Option<u64>
     let mut state = view.chart_state.borrow_mut();
     state.layout = Some(layout);
     state.key = Some(key);
-    started
 }
 
 fn local_point(view: &AppView, position: Point<Pixels>) -> (f32, f32) {
@@ -588,12 +579,12 @@ fn paint_treemap(
 }
 
 /// Paint a zoom (drill down) or shrink (go up) transition between two treemap
-/// layouts. The outgoing layout stays opaque underneath so the chart background
-/// never bleeds through, and both layouts move geometrically into place:
+/// layouts. Both layouts fade across each other over an opaque backdrop, and move
+/// geometrically into place:
 /// - Drill down: the parent layout zooms so the drilled directory fills the
 ///   viewport, while the new layout expands from that directory's tile.
-/// - Go up: the parent layout is already in place underneath while the current
-///   layout shrinks into the directory's tile position in the parent.
+/// - Go up: the current layout shrinks into the directory's tile position in the
+///   parent while the parent fades in underneath.
 #[allow(clippy::too_many_arguments)]
 fn paint_treemap_transition(
     from: &TreemapLayout,
@@ -619,10 +610,24 @@ fn paint_treemap_transition(
     };
     let anchor = anchor.filter(|a| a.w > 0.0 && a.h > 0.0);
 
+    // Opaque backdrop so the fading layers always blend against the chart
+    // background instead of whatever was drawn in the previous frame.
+    window.paint_quad(quad(
+        Bounds {
+            origin,
+            size: size(px(vw), px(vh)),
+        },
+        px(0.0),
+        bg_chart(),
+        px(0.0),
+        bg_chart(),
+        BorderStyle::Solid,
+    ));
+
     if direction >= 0.0 {
         // Drill down: the old layout zooms about the drilled tile until the tile
-        // fills the viewport; the new layout rides inside that tile's screen rect
-        // and fades in on top.
+        // fills the viewport while fading out; the new layout rides inside that
+        // tile's screen rect and fades in on top.
         if from.width <= 0.0 || from.height <= 0.0 {
             paint_treemap_mapped(to, origin, full, t, hovered, selected, window);
             return;
@@ -649,7 +654,7 @@ fn paint_treemap_transition(
             w: from.width * sx,
             h: from.height * sy,
         };
-        paint_treemap_mapped(from, origin, old_dest, 1.0, None, None, window);
+        paint_treemap_mapped(from, origin, old_dest, 1.0 - t, None, None, window);
 
         let new_dest = match anchor {
             Some(a) => Rect {
@@ -662,11 +667,10 @@ fn paint_treemap_transition(
         };
         paint_treemap_mapped(to, origin, new_dest, t, hovered, selected, window);
     } else {
-        // Go up: draw the parent layout in place, then shrink the current layout
-        // into the directory's tile rect, fading out just before the end so the
-        // parent's own rendering of that tile takes over without a pop.
-        paint_treemap_mapped(to, origin, full, 1.0, hovered, selected, window);
+        // Go up: the current layout shrinks into the directory's tile rect while
+        // fading out, and the parent layout fades in underneath.
         if from.width <= 0.0 || from.height <= 0.0 {
+            paint_treemap_mapped(to, origin, full, 1.0, hovered, selected, window);
             return;
         }
         let dest = match anchor {
@@ -678,14 +682,8 @@ fn paint_treemap_transition(
             },
             None => full,
         };
-        let alpha = match anchor {
-            Some(_) => {
-                let fade = ((t - 0.8) / 0.2).clamp(0.0, 1.0);
-                1.0 - fade * fade * (3.0 - 2.0 * fade)
-            }
-            None => 1.0 - t,
-        };
-        paint_treemap_mapped(from, origin, dest, alpha, None, None, window);
+        paint_treemap_mapped(from, origin, dest, 1.0 - t, None, None, window);
+        paint_treemap_mapped(to, origin, full, t, hovered, selected, window);
     }
 }
 
