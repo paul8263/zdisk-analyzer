@@ -16,8 +16,8 @@ use crate::scan::tree::{NodeId, Tree};
 use crate::scan::{ScanEvent, ScanHandle, ScanMode};
 use crate::ui::chart::{self, ChartState};
 use crate::ui::{
-    DETAILS_W, SIDEBAR_W, STATUS_H, TOOLBAR_H, bg_main, details, dialog, sidebar, status_bar,
-    text_primary, toolbar,
+    DETAILS_W, SIDEBAR_COLLAPSED_W, SIDEBAR_W, STATUS_H, TOOLBAR_H, bg_main, details, dialog,
+    sidebar, status_bar, text_primary, toolbar,
 };
 use crate::util::format::format_bytes;
 use crate::viz::ViewMode;
@@ -69,6 +69,7 @@ pub struct AppView {
     scan_id: u64,
     pub chart_state: Rc<RefCell<ChartState>>,
     pub last_scan_path: Option<PathBuf>,
+    pub sidebar_expanded: bool,
     pub focus_handle: FocusHandle,
 }
 
@@ -100,6 +101,8 @@ impl AppView {
             scan_id: 0,
             chart_state: Rc::new(RefCell::new(ChartState::default())),
             last_scan_path: None,
+            // Expanded by default takes too much space; start as a compact rail.
+            sidebar_expanded: false,
             focus_handle,
         };
         if let Some(path) = initial_path
@@ -144,6 +147,21 @@ impl AppView {
     pub fn refresh_drives(&mut self, cx: &mut Context<Self>) {
         self.drives = list_drives();
         cx.notify();
+    }
+
+    pub fn sidebar_width(&self) -> f32 {
+        if self.sidebar_expanded {
+            SIDEBAR_W
+        } else {
+            SIDEBAR_COLLAPSED_W
+        }
+    }
+
+    pub fn set_sidebar_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
+        if self.sidebar_expanded != expanded {
+            self.sidebar_expanded = expanded;
+            cx.notify();
+        }
     }
 
     pub fn start_scan(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -551,9 +569,10 @@ impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
         let show_details = self.selected.is_some() && self.tree.is_some();
-        let chart_w =
-            (f32::from(viewport.width) - SIDEBAR_W - if show_details { DETAILS_W } else { 0.0 })
-                .max(1.0);
+        let chart_w = (f32::from(viewport.width)
+            - self.sidebar_width()
+            - if show_details { DETAILS_W } else { 0.0 })
+        .max(1.0);
         let chart_h = (f32::from(viewport.height) - TOOLBAR_H - STATUS_H).max(1.0);
         chart::ensure_layout(self, chart_w, chart_h);
 

@@ -1,6 +1,7 @@
 pub mod chart;
 pub mod details;
 pub mod dialog;
+pub mod icons;
 pub mod sidebar;
 pub mod status_bar;
 pub mod toolbar;
@@ -8,6 +9,7 @@ pub mod toolbar;
 use gpui::{Rgba, rgb};
 
 pub const SIDEBAR_W: f32 = 236.0;
+pub const SIDEBAR_COLLAPSED_W: f32 = 48.0;
 pub const DETAILS_W: f32 = 300.0;
 pub const TOOLBAR_H: f32 = 48.0;
 pub const STATUS_H: f32 = 36.0;

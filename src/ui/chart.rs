@@ -10,9 +10,7 @@ use gpui::{
 
 use crate::app::AppView;
 use crate::scan::tree::NodeId;
-use crate::ui::{
-    SIDEBAR_W, TOOLBAR_H, bg_chart, bg_panel, border, text_muted, text_primary, text_secondary,
-};
+use crate::ui::{TOOLBAR_H, bg_chart, bg_panel, border, text_muted, text_primary, text_secondary};
 use crate::util::format::{format_bytes, format_percent};
 use crate::viz::ViewMode;
 use crate::viz::palette;
@@ -74,9 +72,9 @@ pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) {
     state.key = Some(key);
 }
 
-fn local_point(position: Point<Pixels>) -> (f32, f32) {
+fn local_point(view: &AppView, position: Point<Pixels>) -> (f32, f32) {
     (
-        f32::from(position.x) - SIDEBAR_W,
+        f32::from(position.x) - view.sidebar_width(),
         f32::from(position.y) - TOOLBAR_H,
     )
 }
@@ -84,7 +82,7 @@ fn local_point(position: Point<Pixels>) -> (f32, f32) {
 /// Node under a window-space point in the chart, if any.
 pub fn node_at(view: &AppView, position: Point<Pixels>) -> Option<NodeId> {
     let layout = view.chart_state.borrow().layout.clone()?;
-    let (x, y) = local_point(position);
+    let (x, y) = local_point(view, position);
     match layout {
         ChartLayout::Treemap(l) => l.hit_test(x, y).map(|r| r.node_id),
         ChartLayout::Sunburst(l) => l.hit_test(x, y).map(|s| s.node_id),
@@ -96,7 +94,7 @@ pub fn in_sunburst_center(view: &AppView, position: Point<Pixels>) -> bool {
     let Some(ChartLayout::Sunburst(l)) = layout else {
         return false;
     };
-    let (x, y) = local_point(position);
+    let (x, y) = local_point(view, position);
     l.is_in_center(x, y)
 }
 

@@ -1,14 +1,23 @@
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, FontWeight, IntoElement, div, px, relative};
+use gpui::{AnyElement, Context, FontWeight, IntoElement, div, px, relative, svg};
 
 use crate::app::AppView;
+use crate::ui::icons;
 use crate::ui::{
-    SIDEBAR_W, accent, bg_hover, bg_panel, bg_panel_alt, border, button_base, danger, text_muted,
-    text_primary, text_secondary,
+    SIDEBAR_COLLAPSED_W, SIDEBAR_W, accent, bg_hover, bg_panel, bg_panel_alt, border, button_base,
+    danger, text_muted, text_primary, text_secondary, warning,
 };
 use crate::util::format::format_bytes;
 
 pub fn render_sidebar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+    if view.sidebar_expanded {
+        render_expanded(view, cx)
+    } else {
+        render_collapsed(view, cx)
+    }
+}
+
+fn render_expanded(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let header = div()
         .flex()
         .flex_row()
@@ -26,13 +35,32 @@ pub fn render_sidebar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         )
         .child(
             div()
-                .id("refresh-drives")
-                .text_xs()
-                .text_color(text_secondary())
-                .cursor_pointer()
-                .hover(|s| s.text_color(text_primary()))
-                .on_click(cx.listener(|view, _, _, cx| view.refresh_drives(cx)))
-                .child("刷新"),
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .id("refresh-drives")
+                        .text_xs()
+                        .text_color(text_secondary())
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(text_primary()))
+                        .on_click(cx.listener(|view, _, _, cx| view.refresh_drives(cx)))
+                        .child("刷新"),
+                )
+                .child(
+                    div()
+                        .id("sidebar-collapse")
+                        .text_xs()
+                        .text_color(text_secondary())
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(text_primary()))
+                        .on_click(
+                            cx.listener(|view, _, _, cx| view.set_sidebar_expanded(false, cx)),
+                        )
+                        .child("« 收起"),
+                ),
         );
 
     let mut list = div().flex().flex_col().gap_1().px_2();
@@ -147,9 +175,25 @@ pub fn render_sidebar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .gap_2()
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(text_secondary())
-                        .child("当前未以管理员身份运行，NTFS 快速扫描（MFT）不可用。"),
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .gap_2()
+                        .child(
+                            svg()
+                                .data(icons::SHIELD_ALERT)
+                                .size(px(16.0))
+                                .flex_none()
+                                .text_color(warning()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(text_secondary())
+                                .child("当前未以管理员身份运行，NTFS 快速扫描（MFT）不可用。"),
+                        ),
                 )
                 .child(
                     button_base("relaunch-admin", "以管理员身份重启", true)
@@ -169,4 +213,114 @@ pub fn render_sidebar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .child("提示：可将文件夹直接拖入窗口开始分析"),
         )
         .into_any_element()
+}
+
+fn render_collapsed(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+    let mut rail = div()
+        .w(px(SIDEBAR_COLLAPSED_W))
+        .h_full()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_2()
+        .py_3()
+        .bg(bg_panel())
+        .border_r_1()
+        .border_color(border())
+        .child(
+            div()
+                .id("sidebar-expand")
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(32.0))
+                .rounded_md()
+                .border_1()
+                .border_color(border())
+                .bg(bg_panel_alt())
+                .text_sm()
+                .text_color(text_secondary())
+                .cursor_pointer()
+                .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
+                .on_click(cx.listener(|view, _, _, cx| view.set_sidebar_expanded(true, cx)))
+                .child("»"),
+        );
+
+    for drive in &view.drives {
+        let used = drive.used();
+        let fraction = if drive.total > 0 {
+            (used as f64 / drive.total as f64) as f32
+        } else {
+            0.0
+        };
+        let bar_color = if fraction > 0.92 { danger() } else { accent() };
+        let active = view
+            .last_scan_path
+            .as_ref()
+            .is_some_and(|path| path.starts_with(&drive.root));
+        let root = drive.root.clone();
+        let chip = div()
+            .id(("rail-drive", drive.letter as usize))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_1()
+            .w(px(38.0))
+            .py_2()
+            .rounded_md()
+            .border_1()
+            .border_color(if active { accent() } else { bg_panel() })
+            .cursor_pointer()
+            .hover(|s| s.bg(bg_hover()))
+            .on_click(cx.listener(move |view, _, _, cx| view.start_scan(root.clone(), cx)))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(text_primary())
+                    .child(format!("{}:", drive.letter)),
+            )
+            .child(
+                div()
+                    .w(px(28.0))
+                    .h(px(3.0))
+                    .rounded_full()
+                    .bg(bg_panel_alt())
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(fraction.clamp(0.0, 1.0)))
+                            .rounded_full()
+                            .bg(bar_color),
+                    ),
+            );
+        rail = rail.child(chip);
+    }
+
+    rail = rail.child(div().flex_1());
+
+    if !view.is_admin {
+        rail = rail.child(
+            div()
+                .id("sidebar-admin-warning")
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(32.0))
+                .rounded_md()
+                .cursor_pointer()
+                .hover(|s| s.bg(bg_hover()))
+                .on_click(cx.listener(|view, _, _, cx| view.set_sidebar_expanded(true, cx)))
+                .child(
+                    svg()
+                        .data(icons::SHIELD_ALERT)
+                        .size(px(20.0))
+                        .text_color(warning()),
+                ),
+        );
+    }
+
+    rail.into_any_element()
 }
