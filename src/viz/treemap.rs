@@ -466,7 +466,13 @@ mod tests {
         let large = TreemapLayout::compute(&tree, 0, 900.0, 700.0);
         // Large tiles keep subdividing instead of stopping at a fixed depth.
         assert_eq!(large.rects.iter().map(|r| r.depth).max(), Some(9));
-        assert!(large.rects.iter().filter(|r| r.is_dir).all(|r| !r.is_terminal));
+        assert!(
+            large
+                .rects
+                .iter()
+                .filter(|r| r.is_dir)
+                .all(|r| !r.is_terminal)
+        );
 
         let small = TreemapLayout::compute(&tree, 0, 120.0, 100.0);
         assert!(small.rects.iter().map(|r| r.depth).max().unwrap() < 9);

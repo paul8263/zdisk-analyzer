@@ -331,6 +331,25 @@ impl Tree {
         path
     }
 
+    /// Find a node by its full path, which must be inside `root_path`.
+    pub fn find_by_path(&self, path: &Path) -> Option<NodeId> {
+        let rel = path.strip_prefix(&self.root_path).ok()?;
+        let mut cur = self.root;
+        for component in rel.components() {
+            let std::path::Component::Normal(part) = component else {
+                return None;
+            };
+            let part = part.to_string_lossy();
+            let next = self.nodes[cur as usize]
+                .children
+                .iter()
+                .copied()
+                .find(|&cid| self.nodes[cid as usize].name.as_ref() == part.as_ref())?;
+            cur = next;
+        }
+        Some(cur)
+    }
+
     /// Path from the root to `id`, inclusive.
     pub fn ancestors(&self, id: NodeId) -> Vec<NodeId> {
         let mut out = Vec::new();

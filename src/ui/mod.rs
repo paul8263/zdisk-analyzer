@@ -1,3 +1,4 @@
+pub mod basket;
 pub mod chart;
 pub mod details;
 pub mod dialog;
@@ -13,6 +14,7 @@ pub const SIDEBAR_COLLAPSED_W: f32 = 48.0;
 pub const DETAILS_W: f32 = 300.0;
 pub const TOOLBAR_H: f32 = 48.0;
 pub const STATUS_H: f32 = 36.0;
+pub const BASKET_H: f32 = 210.0;
 
 pub fn bg_main() -> Rgba {
     rgb(0x0f1115)

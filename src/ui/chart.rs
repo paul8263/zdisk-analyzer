@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::f32::consts::{PI, TAU};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -12,7 +13,10 @@ use gpui::{
 use crate::app::AppView;
 use crate::scan::tree::NodeId;
 use crate::ui::icons;
-use crate::ui::{TOOLBAR_H, bg_chart, bg_panel, border, text_muted, text_primary, text_secondary};
+use crate::ui::{
+    TOOLBAR_H, accent, accent_hover, bg_chart, bg_panel, border, danger, text_muted, text_primary,
+    text_secondary,
+};
 use crate::util::format::{format_bytes, format_percent};
 use crate::viz::ViewMode;
 use crate::viz::palette;
@@ -201,6 +205,8 @@ pub fn render_chart(
     let hovered = view.hovered;
     let selected = view.selected;
     let paint_layout = layout.clone();
+    let marked = view.marked_nodes.clone();
+    let paint_marked = marked.clone();
     let anim = if view.view_mode == ViewMode::Sunburst {
         view.sunburst_anim.as_ref().map(|a| {
             let raw = (a.start.elapsed().as_secs_f32() / SUNBURST_ANIM_DURATION.as_secs_f32())
@@ -241,12 +247,20 @@ pub fn render_chart(
                         bounds.origin,
                         hovered,
                         selected,
+                        Some(&paint_marked),
                         *eased,
                         *direction,
                         window,
                     );
                 } else {
-                    paint_treemap(l, bounds.origin, hovered, selected, window);
+                    paint_treemap(
+                        l,
+                        bounds.origin,
+                        hovered,
+                        selected,
+                        Some(&paint_marked),
+                        window,
+                    );
                 }
             }
             ChartLayout::Sunburst(l) => {
@@ -257,12 +271,20 @@ pub fn render_chart(
                         bounds.origin,
                         hovered,
                         selected,
+                        Some(&paint_marked),
                         *eased,
                         *direction,
                         window,
                     );
                 } else {
-                    paint_sunburst(l, bounds.origin, hovered, selected, window);
+                    paint_sunburst(
+                        l,
+                        bounds.origin,
+                        hovered,
+                        selected,
+                        Some(&paint_marked),
+                        window,
+                    );
                 }
             }
         }
@@ -296,6 +318,12 @@ pub fn render_chart(
             MouseButton::Left,
             cx.listener(|view, event: &MouseDownEvent, _window, cx| {
                 view.handle_chart_click(event, cx);
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|view, event: &MouseDownEvent, _window, cx| {
+                view.handle_chart_right_click(event, cx);
             }),
         )
         .child(canvas(move |_, _, _| {}, paint).size_full());
@@ -460,6 +488,55 @@ pub fn render_chart(
         );
     }
 
+    // Warning banner when the current directory is inside a marked directory.
+    if let (Some(tree), Some(marked_id)) = (view.tree.as_ref(), view.marked_ancestor(view.focus)) {
+        let name = tree.node(marked_id).name.to_string();
+        container = container.child(
+            div()
+                .absolute()
+                .top(px(10.0))
+                .left(px(0.0))
+                .right(px(0.0))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .bg(rgba(0x2a1215f2))
+                        .border_1()
+                        .border_color(danger())
+                        .child(
+                            svg()
+                                .data(icons::TRASH)
+                                .size(px(14.0))
+                                .flex_none()
+                                .text_color(danger()),
+                        )
+                        .child(div().text_xs().text_color(text_primary()).child(format!(
+                            "当前目录位于待删除目录「{name}」内，将删除整个目录"
+                        )))
+                        .child(
+                            div()
+                                .id("banner-unmark")
+                                .text_xs()
+                                .text_color(accent())
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(accent_hover()))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.unmark_node(marked_id, cx)
+                                }))
+                                .child("取消标记"),
+                        ),
+                ),
+        );
+    }
+
     // Hover tooltip, anchored to the cursor and flipped away from the chart
     // edges so it never covers a fixed corner of the chart.
     if !chart_animating
@@ -577,6 +654,7 @@ fn paint_treemap(
     origin: Point<Pixels>,
     hovered: Option<NodeId>,
     selected: Option<NodeId>,
+    marked: Option<&HashSet<NodeId>>,
     window: &mut Window,
 ) {
     paint_treemap_mapped(
@@ -591,6 +669,7 @@ fn paint_treemap(
         1.0,
         hovered,
         selected,
+        marked,
         window,
     );
 }
@@ -610,6 +689,7 @@ fn paint_treemap_transition(
     origin: Point<Pixels>,
     hovered: Option<NodeId>,
     selected: Option<NodeId>,
+    marked: Option<&HashSet<NodeId>>,
     t: f32,
     direction: f32,
     window: &mut Window,
@@ -646,7 +726,7 @@ fn paint_treemap_transition(
         // fills the viewport while fading out; the new layout rides inside that
         // tile's screen rect and fades in on top.
         if from.width <= 0.0 || from.height <= 0.0 {
-            paint_treemap_mapped(to, origin, full, t, hovered, selected, window);
+            paint_treemap_mapped(to, origin, full, t, hovered, selected, marked, window);
             return;
         }
         let s0x = vw / from.width;
@@ -671,7 +751,7 @@ fn paint_treemap_transition(
             w: from.width * sx,
             h: from.height * sy,
         };
-        paint_treemap_mapped(from, origin, old_dest, 1.0 - t, None, None, window);
+        paint_treemap_mapped(from, origin, old_dest, 1.0 - t, None, None, None, window);
 
         let new_dest = match anchor {
             Some(a) => Rect {
@@ -682,12 +762,12 @@ fn paint_treemap_transition(
             },
             None => full,
         };
-        paint_treemap_mapped(to, origin, new_dest, t, hovered, selected, window);
+        paint_treemap_mapped(to, origin, new_dest, t, hovered, selected, marked, window);
     } else {
         // Go up: the current layout shrinks into the directory's tile rect while
         // fading out, and the parent layout fades in underneath.
         if from.width <= 0.0 || from.height <= 0.0 {
-            paint_treemap_mapped(to, origin, full, 1.0, hovered, selected, window);
+            paint_treemap_mapped(to, origin, full, 1.0, hovered, selected, marked, window);
             return;
         }
         let dest = match anchor {
@@ -699,8 +779,8 @@ fn paint_treemap_transition(
             },
             None => full,
         };
-        paint_treemap_mapped(from, origin, dest, 1.0 - t, None, None, window);
-        paint_treemap_mapped(to, origin, full, t, hovered, selected, window);
+        paint_treemap_mapped(from, origin, dest, 1.0 - t, None, None, None, window);
+        paint_treemap_mapped(to, origin, full, t, hovered, selected, marked, window);
     }
 }
 
@@ -714,6 +794,7 @@ fn paint_treemap_mapped(
     alpha: f32,
     hovered: Option<NodeId>,
     selected: Option<NodeId>,
+    marked: Option<&HashSet<NodeId>>,
     window: &mut Window,
 ) {
     if alpha <= 0.01
@@ -764,6 +845,17 @@ fn paint_treemap_mapped(
                 BorderStyle::Solid,
             ));
         }
+        if marked.is_some_and(|set| set.contains(&r.node_id)) {
+            let overlay: Hsla = with_alpha(danger(), 0.95 * alpha).into();
+            window.paint_quad(quad(
+                bounds,
+                px(0.0),
+                with_alpha(danger(), 0.30 * alpha),
+                px(2.0),
+                overlay,
+                BorderStyle::Solid,
+            ));
+        }
     }
 }
 
@@ -772,6 +864,7 @@ fn paint_sunburst(
     origin: Point<Pixels>,
     hovered: Option<NodeId>,
     selected: Option<NodeId>,
+    marked: Option<&HashSet<NodeId>>,
     window: &mut Window,
 ) {
     paint_sunburst_layer(
@@ -781,6 +874,7 @@ fn paint_sunburst(
         layout.center_y,
         hovered,
         selected,
+        marked,
         1.0,
         0.0,
         1.0,
@@ -798,6 +892,7 @@ fn paint_sunburst_transition(
     origin: Point<Pixels>,
     hovered: Option<NodeId>,
     selected: Option<NodeId>,
+    marked: Option<&HashSet<NodeId>>,
     t: f32,
     direction: f32,
     window: &mut Window,
@@ -819,6 +914,7 @@ fn paint_sunburst_transition(
             to.center_y,
             None,
             None,
+            None,
             (1.0 + 0.35 * t) * radius_scale,
             -rotation * t,
             1.0 - t,
@@ -831,6 +927,7 @@ fn paint_sunburst_transition(
             to.center_y,
             hovered,
             selected,
+            marked,
             0.55 + 0.45 * t,
             rotation * (1.0 - t),
             t,
@@ -845,6 +942,7 @@ fn paint_sunburst_transition(
             to.center_y,
             None,
             None,
+            None,
             (1.0 - 0.45 * t) * radius_scale,
             rotation * t,
             1.0 - t,
@@ -857,6 +955,7 @@ fn paint_sunburst_transition(
             to.center_y,
             hovered,
             selected,
+            marked,
             1.35 - 0.35 * t,
             -rotation * (1.0 - t),
             t,
@@ -873,6 +972,7 @@ fn paint_sunburst_layer(
     center_y: f32,
     hovered: Option<NodeId>,
     selected: Option<NodeId>,
+    marked: Option<&HashSet<NodeId>>,
     scale: f32,
     rotation: f32,
     alpha: f32,
@@ -902,14 +1002,11 @@ fn paint_sunburst_layer(
     ));
 
     for sector in &layout.sectors {
-        let Some(path) = sector_path(
-            cx,
-            cy,
-            sector.r0 * scale,
-            sector.r1 * scale,
-            sector.a0 + rotation,
-            sector.a1 + rotation,
-        ) else {
+        let r0 = sector.r0 * scale;
+        let r1 = sector.r1 * scale;
+        let a0 = sector.a0 + rotation;
+        let a1 = sector.a1 + rotation;
+        let Some(path) = sector_path(cx, cy, r0, r1, a0, a1) else {
             continue;
         };
         let mut color = sector.color;
@@ -917,6 +1014,14 @@ fn paint_sunburst_layer(
             color = palette::hover_color(color);
         }
         window.paint_path(path, with_alpha(color, alpha));
+        if marked.is_some_and(|set| set.contains(&sector.node_id)) {
+            if let Some(overlay) = sector_path(cx, cy, r0, r1, a0, a1) {
+                window.paint_path(overlay, with_alpha(danger(), 0.30 * alpha));
+            }
+            if let Some(outline) = sector_outline_path(cx, cy, r0, r1, a0, a1) {
+                window.paint_path(outline, with_alpha(danger(), 0.95 * alpha));
+            }
+        }
     }
 }
 
@@ -929,11 +1034,35 @@ fn with_alpha(color: Rgba, alpha: f32) -> Rgba {
 
 /// Build a filled annular sector path in window coordinates.
 fn sector_path(cx: f32, cy: f32, r0: f32, r1: f32, a0: f32, a1: f32) -> Option<Path> {
-    let sweep = a1 - a0;
-    if sweep <= 1e-5 || r1 <= r0 {
+    let mut builder = PathBuilder::fill();
+    if !build_sector_path(&mut builder, cx, cy, r0, r1, a0, a1) {
         return None;
     }
-    let mut builder = PathBuilder::fill();
+    builder.build().ok()
+}
+
+/// Build a stroked annular sector outline in window coordinates.
+fn sector_outline_path(cx: f32, cy: f32, r0: f32, r1: f32, a0: f32, a1: f32) -> Option<Path> {
+    let mut builder = PathBuilder::stroke(px(2.0));
+    if !build_sector_path(&mut builder, cx, cy, r0, r1, a0, a1) {
+        return None;
+    }
+    builder.build().ok()
+}
+
+fn build_sector_path(
+    builder: &mut PathBuilder,
+    cx: f32,
+    cy: f32,
+    r0: f32,
+    r1: f32,
+    a0: f32,
+    a1: f32,
+) -> bool {
+    let sweep = a1 - a0;
+    if sweep <= 1e-5 || r1 <= r0 {
+        return false;
+    }
     if sweep >= TAU - 1e-4 {
         // Full ring: outer circle clockwise, inner circle counter-clockwise.
         // The default EvenOdd fill rule leaves the inner disc as a hole.
@@ -974,5 +1103,5 @@ fn sector_path(cx: f32, cy: f32, r0: f32, r1: f32, a0: f32, a1: f32) -> Option<P
         builder.arc_to(point(px(r0), px(r0)), px(0.0), large_arc, false, p0_in);
     }
     builder.close();
-    builder.build().ok()
+    true
 }

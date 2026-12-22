@@ -4,8 +4,8 @@ use gpui::{AnyElement, Context, FontWeight, IntoElement, div, px, relative};
 use crate::app::AppView;
 use crate::scan::tree::NodeKind;
 use crate::ui::{
-    DETAILS_W, bg_hover, bg_panel, bg_panel_alt, border, button_base, danger_button, text_muted,
-    text_primary, text_secondary, warning,
+    DETAILS_W, bg_hover, bg_panel, bg_panel_alt, border, button_base, danger, danger_button,
+    text_muted, text_primary, text_secondary, warning,
 };
 use crate::util::format::{format_bytes, format_count, format_percent, format_time};
 
@@ -43,6 +43,8 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let root = tree.root_node();
     let focus = tree.node(view.focus);
     let path = tree.path_of(node_id);
+    let marked_here = view.marked_nodes.contains(&node_id);
+    let marked_parent = view.marked_parent(node_id);
 
     let kind_label = match &node.kind {
         NodeKind::Dir => "文件夹".to_string(),
@@ -50,47 +52,44 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         NodeKind::File { ext: None } => "文件".to_string(),
     };
 
-    let mut column = div()
-        .w(px(DETAILS_W))
-        .h_full()
-        .flex_none()
+    let header = div()
         .flex()
-        .flex_col()
-        .bg(bg_panel())
-        .border_l_1()
-        .border_color(border())
-        .px_4()
-        .py_4()
-        .gap_3()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .flex_none()
         .child(
             div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(text_muted())
-                        .child("详情"),
-                )
-                .child(
-                    div()
-                        .id("close-details")
-                        .text_sm()
-                        .text_color(text_secondary())
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(text_primary()))
-                        .on_click(cx.listener(|view, _, _, cx| view.clear_selection(cx)))
-                        .child("×"),
-                ),
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(text_muted())
+                .child("详情"),
         )
+        .child(
+            div()
+                .id("close-details")
+                .text_sm()
+                .text_color(text_secondary())
+                .cursor_pointer()
+                .hover(|s| s.text_color(text_primary()))
+                .on_click(cx.listener(|view, _, _, cx| view.clear_selection(cx)))
+                .child("×"),
+        );
+
+    let mut body = div()
+        .id("details-scroll")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .gap_3()
+        .overflow_y_scroll()
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap_1()
+                .flex_none()
                 .child(
                     div()
                         .text_lg()
@@ -99,13 +98,31 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                         .line_clamp(2)
                         .child(node.name.to_string()),
                 )
-                .child(div().text_xs().text_color(text_muted()).child(kind_label)),
+                .child(div().text_xs().text_color(text_muted()).child(kind_label))
+                .when(marked_here, |el| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(danger())
+                            .child("已标记待删除"),
+                    )
+                })
+                .when(!marked_here && marked_parent.is_some(), |el| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .text_color(warning())
+                            .child("已包含在待删除目录中"),
+                    )
+                }),
         )
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap_1()
+                .flex_none()
                 .child(
                     div()
                         .text_2xl()
@@ -121,7 +138,7 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         )
         .child(div().h(px(1.0)).w_full().bg(border()).flex_none());
 
-    let mut stats = div().flex().flex_col().gap_2();
+    let mut stats = div().flex().flex_col().gap_2().flex_none();
     if node.is_dir() {
         stats = stats
             .child(stat_row("包含文件", format_count(node.file_count as u64)))
@@ -153,19 +170,20 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 ),
         );
     }
-    column = column.child(stats);
+    body = body.child(stats);
 
     if node.is_dir() && !node.children.is_empty() {
-        column = column
+        body = body
             .child(div().h(px(1.0)).w_full().bg(border()).flex_none())
             .child(
                 div()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(text_muted())
+                    .flex_none()
                     .child("主要子项"),
             );
-        let mut list = div().flex().flex_col().gap_2();
+        let mut list = div().flex().flex_col().gap_2().flex_none();
         for &child_id in node.children.iter().take(10) {
             let child = tree.node(child_id);
             let fraction = if node.size > 0 {
@@ -225,24 +243,50 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 );
             list = list.child(item);
         }
-        column = column.child(list);
-    }
-
-    column = column.child(div().flex_1());
-
-    if view.deleting {
-        column = column.child(
-            div()
-                .text_xs()
-                .text_color(warning())
-                .child("正在移入回收站…"),
-        );
+        body = body.child(list);
     }
 
     let is_root = node_id == tree.root;
-    let can_delete = !is_root && !view.deleting;
+    let can_mark = !is_root && !view.deleting;
+    let mark_button = if marked_here {
+        button_base("mark-selected", "取消标记", !view.deleting).when(!view.deleting, |el| {
+            el.on_click(cx.listener(move |view, _, _, cx| view.toggle_mark_node(node_id, cx)))
+        })
+    } else if let Some(ancestor) = marked_parent {
+        button_base("mark-selected", "取消标记父目录", !view.deleting).when(!view.deleting, |el| {
+            el.on_click(cx.listener(move |view, _, _, cx| view.unmark_node(ancestor, cx)))
+        })
+    } else {
+        danger_button("mark-selected", "标记待删除", can_mark).when(can_mark, |el| {
+            el.on_click(cx.listener(move |view, _, _, cx| view.toggle_mark_node(node_id, cx)))
+        })
+    };
 
-    column
+    let mut footer = div().flex().flex_col().gap_3().flex_none();
+    if view.deleting {
+        footer = footer.child(
+            div()
+                .text_xs()
+                .text_color(warning())
+                .child("正在批量删除待删除项…"),
+        );
+    }
+
+    div()
+        .w(px(DETAILS_W))
+        .h_full()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .bg(bg_panel())
+        .border_l_1()
+        .border_color(border())
+        .px_4()
+        .py_4()
+        .gap_3()
+        .child(header)
+        .child(body)
+        .child(footer)
         .child(div().h(px(1.0)).w_full().bg(border()).flex_none())
         .child(
             div()
@@ -254,15 +298,7 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                         .flex_1()
                         .on_click(cx.listener(|view, _, _, cx| view.reveal_selected(cx))),
                 )
-                .child(
-                    danger_button("delete-selected", "删除到回收站", can_delete)
-                        .flex_1()
-                        .when(can_delete, |el| {
-                            el.on_click(
-                                cx.listener(|view, _, _, cx| view.request_delete_selected(cx)),
-                            )
-                        }),
-                ),
+                .child(mark_button.flex_1()),
         )
         .child(
             div()

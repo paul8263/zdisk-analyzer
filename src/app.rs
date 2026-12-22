@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -11,13 +12,14 @@ use gpui::{
 };
 
 use crate::platform;
+use crate::scan::basket::{DeleteBasket, MarkResult, MarkState, MarkedItem, normalize_key};
 use crate::scan::drives::{DriveInfo, list_drives};
 use crate::scan::tree::{NodeId, Tree};
 use crate::scan::{ScanEvent, ScanHandle, ScanMode};
 use crate::ui::chart::{self, ChartState};
 use crate::ui::{
-    DETAILS_W, SIDEBAR_COLLAPSED_W, SIDEBAR_W, STATUS_H, TOOLBAR_H, bg_main, details, dialog,
-    sidebar, status_bar, text_primary, toolbar,
+    BASKET_H, DETAILS_W, SIDEBAR_COLLAPSED_W, SIDEBAR_W, STATUS_H, TOOLBAR_H, basket, bg_main,
+    details, dialog, sidebar, status_bar, text_primary, toolbar,
 };
 use crate::util::format::format_bytes;
 use crate::viz::ViewMode;
@@ -64,8 +66,16 @@ pub struct AppView {
     pub scan_mode: ScanMode,
     pub scan_state: ScanState,
     pub scan_cancel: Option<Arc<AtomicBool>>,
-    pub confirm_delete: Option<NodeId>,
+    pub basket: DeleteBasket,
+    pub basket_open: bool,
+    pub marked_nodes: HashSet<NodeId>,
+    pub confirm_delete_all: bool,
     pub deleting: bool,
+    pub delete_done: usize,
+    pub delete_total: usize,
+    pub delete_success: usize,
+    pub delete_failure: usize,
+    pub delete_bytes: u64,
     pub toast: Option<Toast>,
     next_toast_id: u64,
     scan_id: u64,
@@ -99,8 +109,16 @@ impl AppView {
             },
             scan_state: ScanState::Idle,
             scan_cancel: None,
-            confirm_delete: None,
+            basket: DeleteBasket::default(),
+            basket_open: false,
+            marked_nodes: HashSet::new(),
+            confirm_delete_all: false,
             deleting: false,
+            delete_done: 0,
+            delete_total: 0,
+            delete_success: 0,
+            delete_failure: 0,
+            delete_bytes: 0,
             toast: None,
             next_toast_id: 1,
             scan_id: 0,
@@ -172,6 +190,9 @@ impl AppView {
     }
 
     pub fn start_scan(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.deleting {
+            return;
+        }
         if !path.is_dir() {
             self.show_toast(format!("{} 不是文件夹", path.display()), true, cx);
             return;
@@ -183,7 +204,7 @@ impl AppView {
         self.hovered = None;
         self.hover_pos = None;
         self.selected = None;
-        self.confirm_delete = None;
+        self.confirm_delete_all = false;
         self.scan_state = ScanState::Scanning {
             root: path.clone(),
             mode: self.scan_mode,
@@ -310,6 +331,13 @@ impl AppView {
                 *self.chart_state.borrow_mut() = ChartState::default();
                 self.sunburst_anim = None;
                 self.treemap_anim = None;
+                if let Some(tree) = self.tree.clone() {
+                    self.basket.rematch(&tree);
+                }
+                self.rebuild_marked_nodes();
+                if self.basket.is_empty() {
+                    self.basket_open = false;
+                }
                 cx.notify();
             }
             ScanEvent::Failed(message) => {
@@ -394,7 +422,7 @@ impl AppView {
     }
 
     pub fn handle_chart_click(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
-        if self.confirm_delete.is_some() {
+        if self.confirm_delete_all {
             return;
         }
         if chart::in_sunburst_center(self, event.position) {
@@ -441,77 +469,335 @@ impl AppView {
         cx.notify();
     }
 
-    pub fn request_delete_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(tree) = self.tree.as_ref() else {
+    pub fn set_basket_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.basket_open != open {
+            self.basket_open = open;
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_basket(&mut self, cx: &mut Context<Self>) {
+        if self.basket.is_empty() {
+            return;
+        }
+        self.basket_open = !self.basket_open;
+        cx.notify();
+    }
+
+    fn rebuild_marked_nodes(&mut self) {
+        self.marked_nodes = self
+            .basket
+            .items()
+            .iter()
+            .filter_map(|item| item.node_id)
+            .collect();
+    }
+
+    /// Marked node at or above `node_id` (including itself).
+    pub fn marked_ancestor(&self, node_id: NodeId) -> Option<NodeId> {
+        let tree = self.tree.as_ref()?;
+        let mut cur = Some(node_id);
+        while let Some(nid) = cur {
+            if self.marked_nodes.contains(&nid) {
+                return Some(nid);
+            }
+            cur = tree.nodes.get(nid as usize).and_then(|node| node.parent);
+        }
+        None
+    }
+
+    /// Marked directory strictly above `node_id`.
+    pub fn marked_parent(&self, node_id: NodeId) -> Option<NodeId> {
+        let tree = self.tree.as_ref()?;
+        let mut cur = tree
+            .nodes
+            .get(node_id as usize)
+            .and_then(|node| node.parent);
+        while let Some(nid) = cur {
+            if self.marked_nodes.contains(&nid) {
+                return Some(nid);
+            }
+            cur = tree.nodes.get(nid as usize).and_then(|node| node.parent);
+        }
+        None
+    }
+
+    pub fn toggle_mark_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(node_id) = self.selected {
+            self.toggle_mark_node(node_id, cx);
+        }
+    }
+
+    pub fn toggle_mark_node(&mut self, node_id: NodeId, cx: &mut Context<Self>) {
+        if self.deleting || self.confirm_delete_all {
+            return;
+        }
+        let Some(tree) = self.tree.clone() else {
             return;
         };
-        let Some(node_id) = self.selected else {
+        let Some(node) = tree.nodes.get(node_id as usize) else {
             return;
         };
         if node_id == tree.root {
+            self.show_toast("不能标记扫描根目录", true, cx);
             return;
         }
-        self.confirm_delete = Some(node_id);
+        let path = tree.path_of(node_id);
+        let key = normalize_key(&path);
+        if self.basket.find_key(&key).is_some() {
+            self.unmark_key(&key, cx);
+            return;
+        }
+        let item = MarkedItem {
+            path,
+            key,
+            name: node.name.to_string(),
+            is_dir: node.is_dir(),
+            size: node.size,
+            node_id: Some(node_id),
+            state: MarkState::Ready,
+        };
+        match self.basket.mark(item) {
+            MarkResult::Added {
+                removed_descendants,
+            } => {
+                for removed in &removed_descendants {
+                    if let Some(nid) = removed.node_id {
+                        self.marked_nodes.remove(&nid);
+                    }
+                }
+                self.marked_nodes.insert(node_id);
+                self.basket_open = true;
+                let message = if removed_descendants.is_empty() {
+                    format!("已标记待删除：{}（{}）", node.name, format_bytes(node.size))
+                } else {
+                    format!(
+                        "已标记待删除：{}（{}），并合并了 {} 个已标记子项",
+                        node.name,
+                        format_bytes(node.size),
+                        removed_descendants.len()
+                    )
+                };
+                self.show_toast(message, false, cx);
+            }
+            MarkResult::AlreadyMarked => {
+                self.show_toast("该项目已在待删除列表中", false, cx);
+            }
+            MarkResult::InsideMarkedDir(ancestor) => {
+                self.show_toast(
+                    format!("已包含在待删除目录中：{}", ancestor.display()),
+                    false,
+                    cx,
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn unmark_node(&mut self, node_id: NodeId, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.as_ref() else {
+            return;
+        };
+        let path = tree.path_of(node_id);
+        let key = normalize_key(&path);
+        self.unmark_key(&key, cx);
+    }
+
+    pub fn unmark_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.deleting {
+            return;
+        }
+        if let Some(item) = self.basket.unmark_key(key) {
+            if let Some(nid) = item.node_id {
+                self.marked_nodes.remove(&nid);
+            }
+            if self.basket.is_empty() {
+                self.basket_open = false;
+            }
+            self.show_toast(format!("已取消标记：{}", item.name), false, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn unmark_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.deleting {
+            return;
+        }
+        if let Some(item) = self.basket.remove_index(index) {
+            if let Some(nid) = item.node_id {
+                self.marked_nodes.remove(&nid);
+            }
+            if self.basket.is_empty() {
+                self.basket_open = false;
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn clear_basket(&mut self, cx: &mut Context<Self>) {
+        if self.deleting {
+            return;
+        }
+        self.basket.clear();
+        self.marked_nodes.clear();
+        self.basket_open = false;
+        cx.notify();
+    }
+
+    pub fn locate_basket_item(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.deleting {
+            return;
+        }
+        let Some(tree) = self.tree.clone() else {
+            return;
+        };
+        let Some(item) = self.basket.items().get(index) else {
+            return;
+        };
+        let key = item.key.clone();
+        let path = item.path.clone();
+        let mut node_id = item
+            .node_id
+            .filter(|&id| tree.nodes.get(id as usize).is_some() && tree.is_ancestor(tree.root, id));
+        if node_id.is_none() {
+            node_id = tree.find_by_path(&path);
+            if let Some(id) = node_id {
+                let size = tree.node(id).size;
+                self.basket.update_node(&key, id, size);
+                self.rebuild_marked_nodes();
+            }
+        }
+        let Some(node_id) = node_id else {
+            self.show_toast("该路径不在当前扫描结果中", false, cx);
+            return;
+        };
+        let parent = tree.node(node_id).parent.unwrap_or(tree.root);
+        self.focus = parent;
+        self.selected = Some(node_id);
+        self.hovered = None;
+        cx.notify();
+    }
+
+    pub fn handle_chart_right_click(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        if self.confirm_delete_all {
+            return;
+        }
+        if let Some(node_id) = chart::node_at(self, event.position) {
+            self.toggle_mark_node(node_id, cx);
+        }
+    }
+
+    pub fn request_delete_all(&mut self, cx: &mut Context<Self>) {
+        if self.deleting || self.basket.is_empty() {
+            return;
+        }
+        self.hovered = None;
+        self.hover_pos = None;
+        self.confirm_delete_all = true;
         cx.notify();
     }
 
     pub fn cancel_delete(&mut self, cx: &mut Context<Self>) {
-        if !self.deleting && self.confirm_delete.take().is_some() {
+        if !self.deleting && self.confirm_delete_all {
+            self.confirm_delete_all = false;
             cx.notify();
         }
     }
 
-    pub fn execute_delete(&mut self, cx: &mut Context<Self>) {
-        if self.deleting {
+    pub fn execute_delete_all(&mut self, cx: &mut Context<Self>) {
+        if self.deleting || self.basket.is_empty() {
             return;
         }
-        let Some(node_id) = self.confirm_delete.take() else {
-            return;
-        };
-        let Some(tree) = self.tree.clone() else {
-            return;
-        };
-        if node_id == tree.root || tree.nodes.get(node_id as usize).is_none() {
-            return;
-        }
-        let parent_before = tree.node(node_id).parent;
-        let path = tree.path_of(node_id);
+        self.confirm_delete_all = false;
         self.deleting = true;
+        self.delete_done = 0;
+        self.delete_total = self.basket.len();
+        self.delete_success = 0;
+        self.delete_failure = 0;
+        self.delete_bytes = 0;
+        self.basket.reset_states();
+        let items: Vec<(String, PathBuf)> = self
+            .basket
+            .items()
+            .iter()
+            .map(|item| (item.key.clone(), item.path.clone()))
+            .collect();
         cx.notify();
-        let (tx, rx) = flume::bounded(1);
+        let (tx, rx) = flume::unbounded();
         std::thread::spawn(move || {
-            let result = platform::delete_to_recycle_bin(&path);
-            let _ = tx.send(result);
+            for (key, path) in items {
+                let result = platform::delete_to_recycle_bin(&path);
+                let _ = tx.send((key, result));
+            }
         });
         cx.spawn(async move |this, cx| {
-            let result = rx.recv_async().await;
-            let _ = this.update(cx, |view, cx| {
-                view.deleting = false;
-                match result {
-                    Ok(Ok(())) => view.after_deleted(node_id, parent_before, cx),
-                    Ok(Err(err)) => view.show_toast(format!("删除失败：{err}"), true, cx),
-                    Err(_) => cx.notify(),
-                }
-            });
+            while let Ok((key, result)) = rx.recv_async().await {
+                let _ = this.update(cx, |view, cx| view.handle_delete_result(key, result, cx));
+            }
         })
         .detach();
     }
 
-    fn after_deleted(
+    fn handle_delete_result(
         &mut self,
-        node_id: NodeId,
-        parent_before: Option<NodeId>,
+        key: String,
+        result: Result<(), String>,
         cx: &mut Context<Self>,
     ) {
+        self.delete_done += 1;
+        let item = self.basket.find_key(&key).cloned();
+        match result {
+            Ok(()) => {
+                self.delete_success += 1;
+                if let Some(item) = item {
+                    self.delete_bytes += item.size;
+                    self.basket.unmark_key(&key);
+                    if let Some(nid) = item.node_id {
+                        self.marked_nodes.remove(&nid);
+                        self.remove_deleted_node(nid);
+                    }
+                } else {
+                    self.basket.unmark_key(&key);
+                }
+                if self.basket.is_empty() {
+                    self.basket_open = false;
+                }
+            }
+            Err(message) => {
+                self.delete_failure += 1;
+                self.basket.set_failed(&key, message);
+            }
+        }
+        if self.delete_done >= self.delete_total {
+            self.deleting = false;
+            let success = self.delete_success;
+            let failure = self.delete_failure;
+            let bytes = self.delete_bytes;
+            let message = if failure == 0 {
+                format!("已移入回收站：{success} 项（{}）", format_bytes(bytes))
+            } else {
+                format!(
+                    "已移入回收站：{success} 项（{}），{failure} 项失败",
+                    format_bytes(bytes)
+                )
+            };
+            self.show_toast(message, failure > 0, cx);
+        }
+        cx.notify();
+    }
+
+    fn remove_deleted_node(&mut self, node_id: NodeId) {
         let Some(tree_arc) = self.tree.as_mut() else {
             return;
         };
         let tree = Arc::make_mut(tree_arc);
-        let name = tree.node(node_id).name.to_string();
-        let Some(info) = tree.remove_subtree(node_id) else {
-            cx.notify();
+        if node_id == tree.root || !tree.is_ancestor(tree.root, node_id) {
             return;
-        };
+        }
+        let parent_before = tree.node(node_id).parent;
+        if tree.remove_subtree(node_id).is_none() {
+            return;
+        }
         if !tree.is_ancestor(tree.root, self.focus) {
             self.focus = parent_before.unwrap_or(tree.root);
         }
@@ -532,11 +818,6 @@ impl AppView {
         *self.chart_state.borrow_mut() = ChartState::default();
         self.sunburst_anim = None;
         self.treemap_anim = None;
-        self.show_toast(
-            format!("已移入回收站：{name}（{}）", format_bytes(info.size)),
-            false,
-            cx,
-        );
     }
 
     pub fn relaunch_as_admin(&mut self, cx: &mut Context<Self>) {
@@ -561,15 +842,22 @@ impl AppView {
     pub fn handle_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             "backspace" | "left" => {
-                if self.confirm_delete.is_none() {
+                if !self.confirm_delete_all {
                     self.go_up(cx);
                 }
             }
+            "space" => {
+                if !self.confirm_delete_all && !self.deleting {
+                    self.toggle_mark_selected(cx);
+                }
+            }
             "escape" => {
-                if self.confirm_delete.is_some() {
+                if self.confirm_delete_all {
                     self.cancel_delete(cx);
                 } else if self.is_scanning() {
                     self.cancel_scan(cx);
+                } else if self.basket_open {
+                    self.set_basket_open(false, cx);
                 } else if self.selected.is_some() {
                     self.clear_selection(cx);
                 }
@@ -583,11 +871,22 @@ impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
         let show_details = self.selected.is_some() && self.tree.is_some();
+        let show_basket = self.basket_open;
         let chart_w = (f32::from(viewport.width)
             - self.sidebar_width()
             - if show_details { DETAILS_W } else { 0.0 })
         .max(1.0);
-        let chart_h = (f32::from(viewport.height) - TOOLBAR_H - STATUS_H).max(1.0);
+        let chart_h = (f32::from(viewport.height)
+            - TOOLBAR_H
+            - STATUS_H
+            - if show_basket { BASKET_H } else { 0.0 })
+        .max(1.0);
+        if let Some((x, y)) = self.hover_pos
+            && (x < 0.0 || y < 0.0 || x > chart_w || y > chart_h)
+        {
+            self.hovered = None;
+            self.hover_pos = None;
+        }
         chart::ensure_layout(self, chart_w, chart_h);
         // Drop finished transitions, then request the next frame from the display
         // loop so the animation stays locked to the refresh rate instead of a
@@ -613,6 +912,11 @@ impl Render for AppView {
         let toolbar_el = toolbar::render_toolbar(self, cx);
         let sidebar_el = sidebar::render_sidebar(self, cx);
         let chart_el = chart::render_chart(self, cx, chart_w, chart_h);
+        let basket_el = if show_basket {
+            Some(basket::render_basket(self, cx))
+        } else {
+            None
+        };
         let status_el = status_bar::render_status_bar(self, cx);
 
         let mut root = div()
@@ -645,9 +949,10 @@ impl Render for AppView {
                         el.child(details::render_details(self, cx))
                     }),
             )
+            .when_some(basket_el, |el, basket_el| el.child(basket_el))
             .child(status_el);
 
-        if self.confirm_delete.is_some() {
+        if self.confirm_delete_all {
             root = root.child(dialog::render_confirm_delete(self, cx));
         }
         if self.toast.is_some() {
