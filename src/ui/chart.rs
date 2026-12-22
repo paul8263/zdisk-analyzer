@@ -177,6 +177,48 @@ pub fn node_at(view: &AppView, position: Point<Pixels>) -> Option<NodeId> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChartClickKind {
+    TreemapHeader,
+    TreemapBody,
+    SunburstSector,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ChartClick {
+    pub node_id: NodeId,
+    pub kind: ChartClickKind,
+}
+
+/// Chart item under a window-space point, with whether a treemap click landed
+/// on a directory's header strip.
+pub fn click_at(view: &AppView, position: Point<Pixels>) -> Option<ChartClick> {
+    let layout = view.chart_state.borrow().layout.clone()?;
+    let (x, y) = local_point(view, position);
+    match layout {
+        ChartLayout::Treemap(l) => {
+            let rect = l.hit_test(x, y)?;
+            let header = rect.header_height();
+            let on_header = header > 0.0 && y <= rect.y + header;
+            Some(ChartClick {
+                node_id: rect.node_id,
+                kind: if on_header {
+                    ChartClickKind::TreemapHeader
+                } else {
+                    ChartClickKind::TreemapBody
+                },
+            })
+        }
+        ChartLayout::Sunburst(l) => {
+            let sector = l.hit_test(x, y)?;
+            Some(ChartClick {
+                node_id: sector.node_id,
+                kind: ChartClickKind::SunburstSector,
+            })
+        }
+    }
+}
+
 pub fn in_sunburst_center(view: &AppView, position: Point<Pixels>) -> bool {
     let layout = view.chart_state.borrow().layout.clone();
     let Some(ChartLayout::Sunburst(l)) = layout else {
@@ -207,6 +249,12 @@ pub fn render_chart(
     let paint_layout = layout.clone();
     let marked = view.marked_nodes.clone();
     let paint_marked = marked.clone();
+    let hovered_header = match (view.view_mode, view.hover_pos, layout.as_ref()) {
+        (ViewMode::Treemap, Some((x, y)), Some(ChartLayout::Treemap(l))) => {
+            l.header_hit_test(x, y).map(|rect| rect.node_id)
+        }
+        _ => None,
+    };
     let anim = if view.view_mode == ViewMode::Sunburst {
         view.sunburst_anim.as_ref().map(|a| {
             let raw = (a.start.elapsed().as_secs_f32() / SUNBURST_ANIM_DURATION.as_secs_f32())
@@ -247,6 +295,7 @@ pub fn render_chart(
                         bounds.origin,
                         hovered,
                         selected,
+                        hovered_header,
                         Some(&paint_marked),
                         *eased,
                         *direction,
@@ -258,6 +307,7 @@ pub fn render_chart(
                         bounds.origin,
                         hovered,
                         selected,
+                        hovered_header,
                         Some(&paint_marked),
                         window,
                     );
@@ -654,6 +704,7 @@ fn paint_treemap(
     origin: Point<Pixels>,
     hovered: Option<NodeId>,
     selected: Option<NodeId>,
+    hovered_header: Option<NodeId>,
     marked: Option<&HashSet<NodeId>>,
     window: &mut Window,
 ) {
@@ -669,6 +720,7 @@ fn paint_treemap(
         1.0,
         hovered,
         selected,
+        hovered_header,
         marked,
         window,
     );
@@ -689,6 +741,7 @@ fn paint_treemap_transition(
     origin: Point<Pixels>,
     hovered: Option<NodeId>,
     selected: Option<NodeId>,
+    hovered_header: Option<NodeId>,
     marked: Option<&HashSet<NodeId>>,
     t: f32,
     direction: f32,
@@ -726,7 +779,17 @@ fn paint_treemap_transition(
         // fills the viewport while fading out; the new layout rides inside that
         // tile's screen rect and fades in on top.
         if from.width <= 0.0 || from.height <= 0.0 {
-            paint_treemap_mapped(to, origin, full, t, hovered, selected, marked, window);
+            paint_treemap_mapped(
+                to,
+                origin,
+                full,
+                t,
+                hovered,
+                selected,
+                hovered_header,
+                marked,
+                window,
+            );
             return;
         }
         let s0x = vw / from.width;
@@ -751,7 +814,17 @@ fn paint_treemap_transition(
             w: from.width * sx,
             h: from.height * sy,
         };
-        paint_treemap_mapped(from, origin, old_dest, 1.0 - t, None, None, None, window);
+        paint_treemap_mapped(
+            from,
+            origin,
+            old_dest,
+            1.0 - t,
+            None,
+            None,
+            None,
+            None,
+            window,
+        );
 
         let new_dest = match anchor {
             Some(a) => Rect {
@@ -762,12 +835,32 @@ fn paint_treemap_transition(
             },
             None => full,
         };
-        paint_treemap_mapped(to, origin, new_dest, t, hovered, selected, marked, window);
+        paint_treemap_mapped(
+            to,
+            origin,
+            new_dest,
+            t,
+            hovered,
+            selected,
+            hovered_header,
+            marked,
+            window,
+        );
     } else {
         // Go up: the current layout shrinks into the directory's tile rect while
         // fading out, and the parent layout fades in underneath.
         if from.width <= 0.0 || from.height <= 0.0 {
-            paint_treemap_mapped(to, origin, full, 1.0, hovered, selected, marked, window);
+            paint_treemap_mapped(
+                to,
+                origin,
+                full,
+                1.0,
+                hovered,
+                selected,
+                hovered_header,
+                marked,
+                window,
+            );
             return;
         }
         let dest = match anchor {
@@ -779,8 +872,18 @@ fn paint_treemap_transition(
             },
             None => full,
         };
-        paint_treemap_mapped(from, origin, dest, 1.0 - t, None, None, None, window);
-        paint_treemap_mapped(to, origin, full, t, hovered, selected, marked, window);
+        paint_treemap_mapped(from, origin, dest, 1.0 - t, None, None, None, None, window);
+        paint_treemap_mapped(
+            to,
+            origin,
+            full,
+            t,
+            hovered,
+            selected,
+            hovered_header,
+            marked,
+            window,
+        );
     }
 }
 
@@ -794,6 +897,7 @@ fn paint_treemap_mapped(
     alpha: f32,
     hovered: Option<NodeId>,
     selected: Option<NodeId>,
+    hovered_header: Option<NodeId>,
     marked: Option<&HashSet<NodeId>>,
     window: &mut Window,
 ) {
@@ -853,6 +957,28 @@ fn paint_treemap_mapped(
                 with_alpha(danger(), 0.30 * alpha),
                 px(2.0),
                 overlay,
+                BorderStyle::Solid,
+            ));
+        }
+        if selected == Some(r.node_id) {
+            let outline: Hsla = with_alpha(accent(), 0.95 * alpha).into();
+            window.paint_quad(quad(
+                bounds,
+                px(0.0),
+                with_alpha(bg_chart(), 0.0),
+                px(2.0),
+                outline,
+                BorderStyle::Solid,
+            ));
+        }
+        if hovered_header == Some(r.node_id) {
+            let outline: Hsla = with_alpha(rgb(0xf4f6fa), 0.95 * alpha).into();
+            window.paint_quad(quad(
+                bounds,
+                px(0.0),
+                with_alpha(bg_chart(), 0.0),
+                px(2.0),
+                outline,
                 BorderStyle::Solid,
             ));
         }

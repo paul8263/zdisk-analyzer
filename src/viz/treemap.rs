@@ -214,6 +214,14 @@ impl TreemapLayout {
         self.rects.iter().rev().find(|r| r.contains(x, y))
     }
 
+    /// Depth-first match for a directory header strip under the point.
+    pub fn header_hit_test(&self, x: f32, y: f32) -> Option<&TreemapRect> {
+        self.rects.iter().rev().find(|r| {
+            let header = r.header_height();
+            header > 0.0 && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + header
+        })
+    }
+
     /// Rectangles that are large enough to carry a text label, largest first.
     /// Directories are only labelled when they have a visible header strip, so
     /// their label never spills over the children drawn underneath.
@@ -602,5 +610,44 @@ mod tests {
         let rgb = |r: &TreemapRect| (r.color.r, r.color.g, r.color.b);
         assert_ne!(rgb(a1), rgb(a2));
         assert_ne!(rgb(a1), rgb(dir_a));
+    }
+
+    #[test]
+    fn header_hit_test_matches_only_header_strip() {
+        let root = RawNode {
+            name: "root".into(),
+            kind: NodeKind::Dir,
+            size: 0,
+            modified: None,
+            error_count: 0,
+            children: vec![RawNode {
+                name: "dir".into(),
+                kind: NodeKind::Dir,
+                size: 0,
+                modified: None,
+                error_count: 0,
+                children: vec![RawNode::file("inner.bin", 100, None)],
+            }],
+        };
+        let tree = Tree::from_raw(PathBuf::from(r"C:\data"), "data".to_string(), root);
+        let layout = TreemapLayout::compute(&tree, 0, 300.0, 200.0);
+        let dir_rect = layout.rects[0].clone();
+        let header = dir_rect.header_height();
+        assert!(header > 0.0);
+        let hit = layout
+            .header_hit_test(dir_rect.x + 2.0, dir_rect.y + header * 0.5)
+            .unwrap();
+        assert_eq!(hit.node_id, dir_rect.node_id);
+        // Below the header is the child tile, not a folder header.
+        assert!(
+            layout
+                .header_hit_test(dir_rect.x + 10.0, dir_rect.y + header + 10.0)
+                .is_none()
+        );
+        assert!(
+            layout
+                .header_hit_test(dir_rect.x + 2.0, dir_rect.y - 1.0)
+                .is_none()
+        );
     }
 }

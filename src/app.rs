@@ -429,8 +429,42 @@ impl AppView {
             self.go_up(cx);
             return;
         }
-        if let Some(node_id) = chart::node_at(self, event.position) {
-            self.click_node(node_id, event.click_count, cx);
+        let Some(hit) = chart::click_at(self, event.position) else {
+            return;
+        };
+        let Some(tree) = self.tree.clone() else {
+            return;
+        };
+        let Some(node) = tree.nodes.get(hit.node_id as usize) else {
+            return;
+        };
+        if !node.is_dir() {
+            if event.click_count >= 2 {
+                let path = tree.path_of(hit.node_id);
+                platform::reveal_in_explorer(&path, false);
+            }
+            self.selected = Some(hit.node_id);
+            cx.notify();
+            return;
+        }
+        match hit.kind {
+            chart::ChartClickKind::SunburstSector => {
+                self.selected = Some(hit.node_id);
+                self.focus = hit.node_id;
+                self.hovered = None;
+                cx.notify();
+            }
+            chart::ChartClickKind::TreemapHeader | chart::ChartClickKind::TreemapBody => {
+                let already_selected = self.selected == Some(hit.node_id);
+                let drill = already_selected
+                    && (hit.kind == chart::ChartClickKind::TreemapHeader || event.click_count >= 2);
+                self.selected = Some(hit.node_id);
+                if drill {
+                    self.focus = hit.node_id;
+                    self.hovered = None;
+                }
+                cx.notify();
+            }
         }
     }
 
