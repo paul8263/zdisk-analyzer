@@ -35,21 +35,16 @@ fn render_expanded(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .child("磁盘"),
         )
         .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .id("refresh-drives")
-                        .text_xs()
-                        .text_color(text_secondary())
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(text_primary()))
-                        .on_click(cx.listener(|view, _, _, cx| view.refresh_drives(cx)))
-                        .child("刷新"),
-                ),
+            div().flex().flex_row().items_center().gap_3().child(
+                div()
+                    .id("refresh-drives")
+                    .text_xs()
+                    .text_color(text_secondary())
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(text_primary()))
+                    .on_click(cx.listener(|view, _, _, cx| view.refresh_drives(cx)))
+                    .child("刷新"),
+            ),
         );
 
     // The collapse button sits where the expand button of the collapsed rail

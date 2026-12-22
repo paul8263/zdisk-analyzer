@@ -632,12 +632,7 @@ fn paint_treemap_transition(
         let c0x = from.width * 0.5;
         let c0y = from.height * 0.5;
         let (c1x, c1y, s1x, s1y) = match anchor {
-            Some(a) => (
-                a.x + a.w * 0.5,
-                a.y + a.h * 0.5,
-                vw / a.w,
-                vh / a.h,
-            ),
+            Some(a) => (a.x + a.w * 0.5, a.y + a.h * 0.5, vw / a.w, vh / a.h),
             None => (c0x, c0y, s0x, s0y),
         };
         // Interpolate zoom exponentially and the camera center linearly so the
