@@ -7,8 +7,8 @@ use crate::app::AppView;
 use crate::scan::basket::MarkState;
 use crate::ui::icons;
 use crate::ui::{
-    bg_hover, bg_panel, border, button_base, danger, danger_button, text_muted, text_primary,
-    text_secondary, warning,
+    BASKET_DOCK_H, accent, bg_hover, bg_panel, border, button_base, danger, danger_button,
+    text_muted, text_primary, text_secondary, warning,
 };
 use crate::util::format::format_bytes;
 
@@ -17,6 +17,10 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let count = items.len();
     let total = view.basket.total_size();
     let deleting = view.deleting;
+
+    if !view.basket_open {
+        return render_dock_bar(view, cx, count, total);
+    }
 
     let resize_handle = div()
         .id("basket-resize-handle")
@@ -36,16 +40,15 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         )
         .child(div().w(px(44.0)).h(px(3.0)).rounded_full().bg(text_muted()));
 
-    let header = div()
+    let header_left = div()
+        .id("basket-collapse")
         .flex()
         .flex_row()
         .items_center()
         .gap_3()
-        .px_4()
-        .h(px(44.0))
         .flex_none()
-        .border_b_1()
-        .border_color(border())
+        .cursor_pointer()
+        .on_click(cx.listener(|view, _, _, cx| view.set_basket_open(false, cx)))
         .child(
             svg()
                 .data(icons::TRASH)
@@ -81,7 +84,19 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                         view.delete_done, view.delete_total
                     )),
             )
-        })
+        });
+
+    let header = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .px_4()
+        .h(px(44.0))
+        .flex_none()
+        .border_b_1()
+        .border_color(border())
+        .child(header_left)
         .child(div().flex_1())
         .child(
             div()
@@ -109,13 +124,20 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         )
         .child(
             div()
-                .id("basket-close")
-                .text_sm()
-                .text_color(text_secondary())
+                .id("basket-collapse-btn")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .flex_none()
+                .px_2()
+                .py_1()
+                .rounded_md()
                 .cursor_pointer()
-                .hover(|s| s.text_color(text_primary()))
+                .hover(|s| s.bg(bg_hover()))
                 .on_click(cx.listener(|view, _, _, cx| view.set_basket_open(false, cx)))
-                .child("×"),
+                .child(div().text_xs().text_color(text_secondary()).child("收起"))
+                .child(div().text_xs().text_color(text_secondary()).child("▼")),
         );
 
     let mut list = div()
@@ -144,6 +166,7 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 MarkState::Missing => Some((false, "不在当前扫描中".to_string())),
                 MarkState::Failed(message) => Some((true, format!("失败：{message}"))),
             };
+            let highlighted = view.basket_highlight.as_deref() == Some(item.key.as_str());
 
             let locate = div()
                 .flex()
@@ -193,6 +216,7 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .px_2()
                 .py_1()
                 .rounded_md()
+                .when(highlighted, |el| el.bg(accent().opacity(0.16)))
                 .when(!deleting, |el| {
                     el.cursor_pointer().hover(|s| s.bg(bg_hover())).on_click(
                         cx.listener(move |view, _, _, cx| view.locate_basket_item(index, cx)),
@@ -267,5 +291,81 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .child(resize_handle)
         .child(header)
         .child(list)
+        .into_any_element()
+}
+
+fn render_dock_bar(
+    view: &AppView,
+    cx: &mut Context<AppView>,
+    count: usize,
+    total: u64,
+) -> AnyElement {
+    div()
+        .id("basket-dock")
+        .h(px(BASKET_DOCK_H))
+        .w_full()
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .px_4()
+        .bg(bg_panel())
+        .border_t_1()
+        .border_color(border())
+        .cursor_pointer()
+        .hover(|s| s.bg(bg_hover()))
+        .on_click(cx.listener(|view, _, _, cx| view.set_basket_open(true, cx)))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    svg()
+                        .data(icons::TRASH)
+                        .size(px(16.0))
+                        .flex_none()
+                        .text_color(danger()),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(text_primary())
+                        .child("待删除"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(text_secondary())
+                        .whitespace_nowrap()
+                        .child(format!("{count} 项 · {}", format_bytes(total))),
+                )
+                .when(view.deleting, |el| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .text_color(warning())
+                            .whitespace_nowrap()
+                            .child(format!(
+                                "正在删除 {}/{}…",
+                                view.delete_done, view.delete_total
+                            )),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .flex_none()
+                .child(div().text_xs().text_color(accent()).child("展开"))
+                .child(div().text_xs().text_color(accent()).child("▲")),
+        )
         .into_any_element()
 }

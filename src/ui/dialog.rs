@@ -136,13 +136,7 @@ pub fn render_toast(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let Some(toast) = &view.toast else {
         return div().into_any_element();
     };
-    let bottom = STATUS_H
-        + if view.basket_open {
-            view.basket_height
-        } else {
-            0.0
-        }
-        + 12.0;
+    let bottom = STATUS_H + view.basket_visible_height() + 12.0;
     div()
         .absolute()
         .left(px(0.0))

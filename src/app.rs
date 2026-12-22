@@ -19,8 +19,9 @@ use crate::scan::tree::{NodeId, Tree};
 use crate::scan::{ScanEvent, ScanHandle, ScanMode};
 use crate::ui::chart::{self, ChartState};
 use crate::ui::{
-    BASKET_H, BASKET_MIN_H, CHART_MIN_H, DETAILS_W, SIDEBAR_COLLAPSED_W, SIDEBAR_W, STATUS_H,
-    TOOLBAR_H, basket, bg_main, details, dialog, sidebar, status_bar, text_primary, toolbar,
+    BASKET_DOCK_H, BASKET_H, BASKET_MIN_H, CHART_MIN_H, DETAILS_W, SIDEBAR_COLLAPSED_W, SIDEBAR_W,
+    STATUS_H, TOOLBAR_H, basket, bg_main, details, dialog, sidebar, status_bar, text_primary,
+    toolbar,
 };
 use crate::util::format::format_bytes;
 use crate::viz::ViewMode;
@@ -76,6 +77,7 @@ pub struct AppView {
     pub basket: DeleteBasket,
     pub basket_open: bool,
     pub basket_height: f32,
+    pub basket_highlight: Option<String>,
     basket_resize: Option<BasketResize>,
     pub marked_nodes: HashSet<NodeId>,
     pub confirm_delete_all: bool,
@@ -87,6 +89,7 @@ pub struct AppView {
     pub delete_bytes: u64,
     pub toast: Option<Toast>,
     next_toast_id: u64,
+    next_highlight_id: u64,
     scan_id: u64,
     pub chart_state: Rc<RefCell<ChartState>>,
     pub sunburst_anim: Option<chart::SunburstAnim>,
@@ -121,6 +124,7 @@ impl AppView {
             basket: DeleteBasket::default(),
             basket_open: false,
             basket_height: BASKET_H,
+            basket_highlight: None,
             basket_resize: None,
             marked_nodes: HashSet::new(),
             confirm_delete_all: false,
@@ -132,6 +136,7 @@ impl AppView {
             delete_bytes: 0,
             toast: None,
             next_toast_id: 1,
+            next_highlight_id: 0,
             scan_id: 0,
             chart_state: Rc::new(RefCell::new(ChartState::default())),
             sunburst_anim: None,
@@ -517,10 +522,23 @@ impl AppView {
     pub fn set_basket_open(&mut self, open: bool, cx: &mut Context<Self>) {
         if self.basket_open != open {
             self.basket_open = open;
+            self.hovered = None;
+            self.hover_pos = None;
             if !open {
                 self.basket_resize = None;
             }
             cx.notify();
+        }
+    }
+
+    /// Height currently reserved below the chart for the basket.
+    pub fn basket_visible_height(&self) -> f32 {
+        if self.basket.is_empty() {
+            0.0
+        } else if self.basket_open {
+            self.basket_height
+        } else {
+            BASKET_DOCK_H
         }
     }
 
@@ -563,14 +581,6 @@ impl AppView {
         if self.basket_resize.take().is_some() {
             cx.notify();
         }
-    }
-
-    pub fn toggle_basket(&mut self, cx: &mut Context<Self>) {
-        if self.basket.is_empty() {
-            return;
-        }
-        self.basket_open = !self.basket_open;
-        cx.notify();
     }
 
     fn rebuild_marked_nodes(&mut self) {
@@ -639,7 +649,7 @@ impl AppView {
         }
         let item = MarkedItem {
             path,
-            key,
+            key: key.clone(),
             name: node.name.to_string(),
             is_dir: node.is_dir(),
             size: node.size,
@@ -657,6 +667,24 @@ impl AppView {
                 }
                 self.marked_nodes.insert(node_id);
                 self.basket_open = true;
+                self.hovered = None;
+                self.hover_pos = None;
+                self.next_highlight_id += 1;
+                let highlight_id = self.next_highlight_id;
+                self.basket_highlight = Some(key);
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(900))
+                        .await;
+                    let _ = this.update(cx, |view, cx| {
+                        if view.next_highlight_id == highlight_id
+                            && view.basket_highlight.take().is_some()
+                        {
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
                 let message = if removed_descendants.is_empty() {
                     format!("已标记待删除：{}（{}）", node.name, format_bytes(node.size))
                 } else {
@@ -960,19 +988,16 @@ impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
         let show_details = self.selected.is_some() && self.tree.is_some();
-        let show_basket = self.basket_open;
-        if !show_basket {
+        let show_basket = !self.basket.is_empty();
+        if !self.basket_open {
             self.basket_resize = None;
         }
+        let basket_height = self.basket_visible_height();
         let chart_w = (f32::from(viewport.width)
             - self.sidebar_width()
             - if show_details { DETAILS_W } else { 0.0 })
         .max(1.0);
-        let chart_h = (f32::from(viewport.height)
-            - TOOLBAR_H
-            - STATUS_H
-            - if show_basket { self.basket_height } else { 0.0 })
-        .max(1.0);
+        let chart_h = (f32::from(viewport.height) - TOOLBAR_H - STATUS_H - basket_height).max(1.0);
         if let Some((x, y)) = self.hover_pos
             && (x < 0.0 || y < 0.0 || x > chart_w || y > chart_h)
         {

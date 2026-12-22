@@ -7,7 +7,6 @@ use crate::ui::{
     TOOLBAR_H, accent, bg_hover, bg_panel, border, button_base, danger_button, text_muted,
     text_primary, text_secondary, toggle_button,
 };
-use crate::util::format::format_bytes;
 use crate::viz::ViewMode;
 
 pub fn render_toolbar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
@@ -81,21 +80,6 @@ pub fn render_toolbar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
             el.on_click(cx.listener(|view, _, _, cx| view.rescan(cx)))
         })
     };
-    let basket_count = view.basket.len();
-    let basket_button = if basket_count > 0 {
-        toggle_button(
-            "basket-toggle",
-            format!(
-                "待删除 {} · {}",
-                basket_count,
-                format_bytes(view.basket.total_size())
-            ),
-            view.basket_open,
-        )
-        .on_click(cx.listener(|view, _, _, cx| view.toggle_basket(cx)))
-    } else {
-        button_base("basket-toggle", "待删除", false)
-    };
 
     let right = div()
         .flex()
@@ -108,7 +92,6 @@ pub fn render_toolbar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .on_click(cx.listener(|view, _, _, cx| view.pick_folder(cx))),
         )
         .child(scan_action)
-        .child(basket_button)
         .child(div().w(px(1.0)).h(px(22.0)).bg(border()).flex_none())
         .child(
             toggle_button(
