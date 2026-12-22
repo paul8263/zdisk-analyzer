@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    Context, ExternalPaths, FocusHandle, KeyDownEvent, MouseDownEvent, Render, Window, div,
+    Context, ExternalPaths, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Render, Window, div,
 };
 
 use crate::platform;
@@ -18,8 +19,8 @@ use crate::scan::tree::{NodeId, Tree};
 use crate::scan::{ScanEvent, ScanHandle, ScanMode};
 use crate::ui::chart::{self, ChartState};
 use crate::ui::{
-    BASKET_H, DETAILS_W, SIDEBAR_COLLAPSED_W, SIDEBAR_W, STATUS_H, TOOLBAR_H, basket, bg_main,
-    details, dialog, sidebar, status_bar, text_primary, toolbar,
+    BASKET_H, BASKET_MIN_H, CHART_MIN_H, DETAILS_W, SIDEBAR_COLLAPSED_W, SIDEBAR_W, STATUS_H,
+    TOOLBAR_H, basket, bg_main, details, dialog, sidebar, status_bar, text_primary, toolbar,
 };
 use crate::util::format::format_bytes;
 use crate::viz::ViewMode;
@@ -52,6 +53,12 @@ pub struct Toast {
     pub is_error: bool,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct BasketResize {
+    start_y: f32,
+    start_height: f32,
+}
+
 pub struct AppView {
     pub drives: Vec<DriveInfo>,
     pub is_admin: bool,
@@ -68,6 +75,8 @@ pub struct AppView {
     pub scan_cancel: Option<Arc<AtomicBool>>,
     pub basket: DeleteBasket,
     pub basket_open: bool,
+    pub basket_height: f32,
+    basket_resize: Option<BasketResize>,
     pub marked_nodes: HashSet<NodeId>,
     pub confirm_delete_all: bool,
     pub deleting: bool,
@@ -111,6 +120,8 @@ impl AppView {
             scan_cancel: None,
             basket: DeleteBasket::default(),
             basket_open: false,
+            basket_height: BASKET_H,
+            basket_resize: None,
             marked_nodes: HashSet::new(),
             confirm_delete_all: false,
             deleting: false,
@@ -506,6 +517,50 @@ impl AppView {
     pub fn set_basket_open(&mut self, open: bool, cx: &mut Context<Self>) {
         if self.basket_open != open {
             self.basket_open = open;
+            if !open {
+                self.basket_resize = None;
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn start_basket_resize(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        if self.deleting {
+            return;
+        }
+        self.basket_resize = Some(BasketResize {
+            start_y: f32::from(event.position.y),
+            start_height: self.basket_height,
+        });
+        cx.notify();
+    }
+
+    pub fn update_basket_resize(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.basket_resize else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.basket_resize = None;
+            cx.notify();
+            return;
+        }
+        let viewport_h = f32::from(window.viewport_size().height);
+        let max_h = (viewport_h - TOOLBAR_H - STATUS_H - CHART_MIN_H).max(BASKET_MIN_H);
+        let delta = drag.start_y - f32::from(event.position.y);
+        let new_height = (drag.start_height + delta).clamp(BASKET_MIN_H, max_h);
+        if (new_height - self.basket_height).abs() > 0.01 {
+            self.basket_height = new_height;
+            cx.notify();
+        }
+    }
+
+    pub fn end_basket_resize(&mut self, cx: &mut Context<Self>) {
+        if self.basket_resize.take().is_some() {
             cx.notify();
         }
     }
@@ -906,6 +961,9 @@ impl Render for AppView {
         let viewport = window.viewport_size();
         let show_details = self.selected.is_some() && self.tree.is_some();
         let show_basket = self.basket_open;
+        if !show_basket {
+            self.basket_resize = None;
+        }
         let chart_w = (f32::from(viewport.width)
             - self.sidebar_width()
             - if show_details { DETAILS_W } else { 0.0 })
@@ -913,7 +971,7 @@ impl Render for AppView {
         let chart_h = (f32::from(viewport.height)
             - TOOLBAR_H
             - STATUS_H
-            - if show_basket { BASKET_H } else { 0.0 })
+            - if show_basket { self.basket_height } else { 0.0 })
         .max(1.0);
         if let Some((x, y)) = self.hover_pos
             && (x < 0.0 || y < 0.0 || x > chart_w || y > chart_h)
@@ -966,6 +1024,15 @@ impl Render for AppView {
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, _window, cx| {
                 view.handle_key_down(event, cx);
             }))
+            .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, window, cx| {
+                view.update_basket_resize(event, window, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|view, _event: &MouseUpEvent, _window, cx| {
+                    view.end_basket_resize(cx);
+                }),
+            )
             .on_drop(cx.listener(|view, paths: &ExternalPaths, _window, cx| {
                 view.handle_drop(paths, cx);
             }))

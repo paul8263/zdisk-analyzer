@@ -3,8 +3,8 @@ use gpui::{AnyElement, Context, FontWeight, IntoElement, div, px};
 
 use crate::app::AppView;
 use crate::ui::{
-    BASKET_H, STATUS_H, accent, bg_panel, bg_panel_alt, border, button_base, danger, danger_button,
-    overlay, text_muted, text_primary, text_secondary,
+    STATUS_H, accent, bg_panel, bg_panel_alt, border, button_base, danger, danger_button, overlay,
+    text_muted, text_primary, text_secondary,
 };
 use crate::util::format::format_bytes;
 
@@ -136,7 +136,13 @@ pub fn render_toast(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let Some(toast) = &view.toast else {
         return div().into_any_element();
     };
-    let bottom = STATUS_H + if view.basket_open { BASKET_H } else { 0.0 } + 12.0;
+    let bottom = STATUS_H
+        + if view.basket_open {
+            view.basket_height
+        } else {
+            0.0
+        }
+        + 12.0;
     div()
         .absolute()
         .left(px(0.0))

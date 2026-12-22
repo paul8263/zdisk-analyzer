@@ -15,6 +15,8 @@ pub const DETAILS_W: f32 = 300.0;
 pub const TOOLBAR_H: f32 = 48.0;
 pub const STATUS_H: f32 = 36.0;
 pub const BASKET_H: f32 = 210.0;
+pub const BASKET_MIN_H: f32 = 120.0;
+pub const CHART_MIN_H: f32 = 160.0;
 
 pub fn bg_main() -> Rgba {
     rgb(0x0f1115)

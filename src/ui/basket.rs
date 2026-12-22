@@ -1,12 +1,14 @@
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, FontWeight, IntoElement, div, px, svg};
+use gpui::{
+    AnyElement, Context, FontWeight, IntoElement, MouseButton, MouseDownEvent, div, px, svg,
+};
 
 use crate::app::AppView;
 use crate::scan::basket::MarkState;
 use crate::ui::icons;
 use crate::ui::{
-    BASKET_H, bg_hover, bg_panel, border, button_base, danger, danger_button, text_muted,
-    text_primary, text_secondary, warning,
+    bg_hover, bg_panel, border, button_base, danger, danger_button, text_muted, text_primary,
+    text_secondary, warning,
 };
 use crate::util::format::format_bytes;
 
@@ -15,6 +17,24 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let count = items.len();
     let total = view.basket.total_size();
     let deleting = view.deleting;
+
+    let resize_handle = div()
+        .id("basket-resize-handle")
+        .flex()
+        .items_center()
+        .justify_center()
+        .w_full()
+        .h(px(8.0))
+        .flex_none()
+        .cursor_row_resize()
+        .hover(|s| s.bg(bg_hover()))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|view, event: &MouseDownEvent, _window, cx| {
+                view.start_basket_resize(event, cx)
+            }),
+        )
+        .child(div().w(px(44.0)).h(px(3.0)).rounded_full().bg(text_muted()));
 
     let header = div()
         .flex()
@@ -126,20 +146,11 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
             };
 
             let locate = div()
-                .id(("basket-locate", index))
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_w_0()
                 .gap_1()
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .when(!deleting, |el| {
-                    el.cursor_pointer().hover(|s| s.bg(bg_hover())).on_click(
-                        cx.listener(move |view, _, _, cx| view.locate_basket_item(index, cx)),
-                    )
-                })
                 .child(
                     div()
                         .flex()
@@ -171,17 +182,22 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                         .child(item.path.display().to_string()),
                 );
 
-            let mut row = div()
-                .id(("basket-row", index))
+            let mut main = div()
+                .id(("basket-locate", index))
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap_3()
-                .px_4()
-                .py_2()
-                .flex_none()
-                .border_b_1()
-                .border_color(border())
+                .flex_1()
+                .min_w_0()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .when(!deleting, |el| {
+                    el.cursor_pointer().hover(|s| s.bg(bg_hover())).on_click(
+                        cx.listener(move |view, _, _, cx| view.locate_basket_item(index, cx)),
+                    )
+                })
                 .child(
                     svg()
                         .data(icons::TRASH)
@@ -192,7 +208,7 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .child(locate);
 
             if let Some((is_failed, text)) = status {
-                row = row.child(
+                main = main.child(
                     div()
                         .text_xs()
                         .text_color(if is_failed { danger() } else { warning() })
@@ -204,15 +220,27 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 );
             }
 
-            row = row
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(text_secondary())
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .child(format_bytes(item.size)),
-                )
+            main = main.child(
+                div()
+                    .text_sm()
+                    .text_color(text_secondary())
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .child(format_bytes(item.size)),
+            );
+
+            let row = div()
+                .id(("basket-row", index))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .flex_none()
+                .border_b_1()
+                .border_color(border())
+                .child(main)
                 .child(
                     button_base(("basket-remove", index), "移除", !deleting).when(
                         !deleting,
@@ -228,7 +256,7 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     }
 
     div()
-        .h(px(BASKET_H))
+        .h(px(view.basket_height))
         .w_full()
         .flex_none()
         .flex()
@@ -236,6 +264,7 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .bg(bg_panel())
         .border_t_1()
         .border_color(border())
+        .child(resize_handle)
         .child(header)
         .child(list)
         .into_any_element()
