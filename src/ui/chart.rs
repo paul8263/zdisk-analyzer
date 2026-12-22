@@ -156,7 +156,8 @@ pub fn render_chart(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
 
     // Labels for large treemap tiles, drawn as absolutely positioned divs over
     // the canvas. Labels use a fixed 14px line height and stay inside their tile:
-    // directory names live in the header strip only, file names/sizes are only
+    // directory names live in the header strip; a directory at the last displayed
+    // level shows its size right below the header, and file names/sizes are only
     // drawn when the tile has room for them.
     if let (Some(tree), Some(ChartLayout::Treemap(l))) = (view.tree.as_ref(), layout.as_ref()) {
         for rect in l.label_candidates(80) {
@@ -190,6 +191,29 @@ pub fn render_chart(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                                 .child(node.name.to_string()),
                         ),
                 );
+                // The last displayed directory level has no child tiles, so its
+                // body is free to show how much space the directory occupies.
+                if rect.is_terminal && rect.h >= header + 20.0 {
+                    let size_color = label_color(rect.color);
+                    container = container.child(
+                        div()
+                            .absolute()
+                            .left(px(rect.x + 4.0))
+                            .top(px(rect.y + header + 2.0))
+                            .w(px(width))
+                            .h(px(14.0))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .line_height(px(14.0))
+                                    .text_color(size_color.opacity(0.85))
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .child(format_bytes(node.size)),
+                            ),
+                    );
+                }
             } else {
                 let color = label_color(rect.color);
                 let show_size = rect.h >= 38.0 && width >= 64.0;

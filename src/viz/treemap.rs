@@ -48,6 +48,9 @@ pub struct TreemapRect {
     pub color: Rgba,
     pub is_dir: bool,
     pub color_index: usize,
+    /// True for a directory with no child tiles drawn underneath it (the last
+    /// displayed level, an empty directory, or one too small to subdivide).
+    pub is_terminal: bool,
 }
 
 impl TreemapRect {
@@ -148,6 +151,7 @@ impl TreemapLayout {
             let visible =
                 child_rect.w >= 1.0 && child_rect.h >= 1.0 && child_rect.area() >= MIN_AREA * 0.5;
             if visible {
+                let rect_index = self.rects.len();
                 self.rects.push(TreemapRect {
                     node_id,
                     x: child_rect.x,
@@ -158,25 +162,32 @@ impl TreemapLayout {
                     color,
                     is_dir,
                     color_index,
+                    is_terminal: false,
                 });
-            }
-            if visible && is_dir && !node.children.is_empty() && depth < MAX_DEPTH {
-                let header = if child_rect.w >= HEADER_MIN_W && child_rect.h >= HEADER_MIN_H {
-                    HEADER_HEIGHT
-                } else {
-                    0.0
-                };
-                let inner = Rect {
-                    x: child_rect.x + INNER_INSET,
-                    y: child_rect.y + header + INNER_INSET,
-                    w: child_rect.w - INNER_INSET * 2.0,
-                    h: child_rect.h - header - INNER_INSET * 2.0,
-                };
-                if inner.w >= MIN_RECURSE_W
-                    && inner.h >= MIN_RECURSE_H
-                    && inner.area() >= MIN_RECURSE_AREA
-                {
-                    self.layout_children(tree, node_id, inner, depth + 1, Some(color_index));
+                let mut has_children_shown = false;
+                if is_dir && !node.children.is_empty() && depth < MAX_DEPTH {
+                    let header = if child_rect.w >= HEADER_MIN_W && child_rect.h >= HEADER_MIN_H {
+                        HEADER_HEIGHT
+                    } else {
+                        0.0
+                    };
+                    let inner = Rect {
+                        x: child_rect.x + INNER_INSET,
+                        y: child_rect.y + header + INNER_INSET,
+                        w: child_rect.w - INNER_INSET * 2.0,
+                        h: child_rect.h - header - INNER_INSET * 2.0,
+                    };
+                    if inner.w >= MIN_RECURSE_W
+                        && inner.h >= MIN_RECURSE_H
+                        && inner.area() >= MIN_RECURSE_AREA
+                    {
+                        let before = self.rects.len();
+                        self.layout_children(tree, node_id, inner, depth + 1, Some(color_index));
+                        has_children_shown = self.rects.len() > before;
+                    }
+                }
+                if is_dir && !has_children_shown {
+                    self.rects[rect_index].is_terminal = true;
                 }
             }
         }
@@ -439,6 +450,11 @@ mod tests {
         let layout = TreemapLayout::compute(&tree, 0, 900.0, 700.0);
         assert!(layout.rects.iter().all(|r| r.depth <= MAX_DEPTH));
         assert_eq!(layout.rects.iter().map(|r| r.depth).max(), Some(MAX_DEPTH));
+        for r in &layout.rects {
+            if r.is_dir {
+                assert_eq!(r.is_terminal, r.depth == MAX_DEPTH);
+            }
+        }
     }
 
     #[test]
@@ -463,6 +479,7 @@ mod tests {
             color: palette::base_color(0),
             is_dir: true,
             color_index: 0,
+            is_terminal: true,
         };
         let layout = TreemapLayout {
             rects: vec![small_dir],
