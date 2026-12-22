@@ -25,7 +25,7 @@ pub struct Sector {
     pub a0: f32,
     pub a1: f32,
     pub color: Rgba,
-    pub top_index: usize,
+    pub color_index: usize,
 }
 
 #[allow(dead_code)]
@@ -92,7 +92,7 @@ impl SunburstLayout {
         a0: f32,
         a1: f32,
         depth: u32,
-        inherited_top: Option<usize>,
+        parent_color_index: Option<usize>,
         center_radius: f32,
         band: f32,
     ) {
@@ -132,8 +132,8 @@ impl SunburstLayout {
             if end - start < MIN_SWEEP || (end - start) * mid_r < MIN_ARC_PX {
                 continue;
             }
-            let top_index = inherited_top.unwrap_or(index);
-            let color = palette::color_for(top_index, depth);
+            let color_index = palette::sibling_color_index(parent_color_index, index);
+            let color = palette::color_for(color_index, depth);
             self.sectors.push(Sector {
                 node_id,
                 depth,
@@ -142,7 +142,7 @@ impl SunburstLayout {
                 a0: start,
                 a1: end,
                 color,
-                top_index,
+                color_index,
             });
             let node = tree.node(node_id);
             if depth < MAX_DEPTH && node.is_dir() && !node.children.is_empty() {
@@ -152,7 +152,7 @@ impl SunburstLayout {
                     start,
                     end,
                     depth + 1,
-                    Some(top_index),
+                    Some(color_index),
                     center_radius,
                     band,
                 );
@@ -258,13 +258,48 @@ mod tests {
         assert_eq!(a.depth, 2);
         assert_eq!(b.depth, 2);
         assert!(a.r0 >= dir.r1 - 1e-3);
-        assert!(a.top_index == dir.top_index);
-        assert!(a.top_index == b.top_index);
+        // Children get their own colors instead of inheriting the parent's hue.
+        assert_ne!(a.color_index, dir.color_index);
+        assert_ne!(b.color_index, dir.color_index);
+        assert_ne!(a.color_index, b.color_index);
         // parent covers the full circle, children share the parent's span 3:1
         assert!((dir.sweep() - TAU).abs() < 1e-4);
         assert!((a.a0 - dir.a0).abs() < 1e-4);
         assert!((b.a1 - dir.a1).abs() < 1e-4);
         assert!((a.sweep() / b.sweep() - 3.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn single_child_chain_uses_distinct_colors_per_level() {
+        let root = RawNode {
+            name: "root".into(),
+            kind: NodeKind::Dir,
+            size: 0,
+            modified: None,
+            error_count: 0,
+            children: vec![RawNode {
+                name: "only".into(),
+                kind: NodeKind::Dir,
+                size: 0,
+                modified: None,
+                error_count: 0,
+                children: vec![RawNode {
+                    name: "nested".into(),
+                    kind: NodeKind::Dir,
+                    size: 0,
+                    modified: None,
+                    error_count: 0,
+                    children: vec![RawNode::file("leaf.bin", 100, None)],
+                }],
+            }],
+        };
+        let tree = Tree::from_raw(PathBuf::from(r"C:\data"), "data".to_string(), root);
+        let layout = SunburstLayout::compute(&tree, 0, 600.0, 600.0);
+        assert_eq!(layout.sectors.len(), 3);
+        let colors: Vec<usize> = layout.sectors.iter().map(|s| s.color_index).collect();
+        assert_ne!(colors[0], colors[1]);
+        assert_ne!(colors[1], colors[2]);
+        assert_ne!(colors[0], colors[2]);
     }
 
     #[test]

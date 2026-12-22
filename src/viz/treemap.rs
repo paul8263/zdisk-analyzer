@@ -20,9 +20,6 @@ pub const MIN_RECURSE_AREA: f32 = 3000.0;
 /// A directory at least this large still shows its largest children when every
 /// individual child is too small to meet `MIN_AREA`.
 const MIN_FALLBACK_AREA: f32 = MIN_RECURSE_AREA * 4.0;
-/// Palette step between siblings; coprime with the palette size so up to 24
-/// siblings all get different, well-separated colors.
-const COLOR_SIBLING_STEP: usize = 11;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Rect {
@@ -152,15 +149,11 @@ impl TreemapLayout {
         let mut placed = Vec::with_capacity(items.len());
         squarify(&items, rect, &mut placed);
 
-        let palette_len = palette::palette_len();
         for (index, (node_id, child_rect)) in placed.into_iter().enumerate() {
             // Siblings get distinct colors; deeper levels derive their colors
             // from the parent's slot so every branch has its own palette and
             // tiles never inherit the parent's hue.
-            let color_index = match parent_color_index {
-                None => index % palette_len,
-                Some(parent_index) => (parent_index + 1 + index * COLOR_SIBLING_STEP) % palette_len,
-            };
+            let color_index = palette::sibling_color_index(parent_color_index, index);
             let color = palette::color_for(color_index, depth);
             let node = tree.node(node_id);
             let is_dir = node.is_dir();

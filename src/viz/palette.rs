@@ -6,8 +6,20 @@ const PALETTE: [u32; 24] = [
     0x80B1D3, 0xFCCDE5, 0xB3DE69, 0xCAB2D6, 0x8DD3C7, 0xFFED6F,
 ];
 
-pub fn palette_len() -> usize {
-    PALETTE.len()
+/// Palette step between siblings; coprime with the palette size so up to 24
+/// siblings all get different, well-separated colors.
+const SIBLING_STEP: usize = 11;
+
+/// Pick a palette slot for the `index`-th sibling at this level. Top-level
+/// siblings use palette order; deeper levels derive their slot from the
+/// parent's so every branch has its own colors and no tile inherits the
+/// parent's hue.
+pub fn sibling_color_index(parent_color_index: Option<usize>, index: usize) -> usize {
+    let len = PALETTE.len();
+    match parent_color_index {
+        None => index % len,
+        Some(parent_index) => (parent_index + 1 + index * SIBLING_STEP) % len,
+    }
 }
 
 pub fn base_color(index: usize) -> Rgba {
