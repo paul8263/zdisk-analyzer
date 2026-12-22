@@ -463,25 +463,17 @@ impl AppView {
             cx.notify();
             return;
         }
-        match hit.kind {
-            chart::ChartClickKind::SunburstSector => {
-                self.selected = Some(hit.node_id);
-                self.focus = hit.node_id;
-                self.hovered = None;
-                cx.notify();
-            }
-            chart::ChartClickKind::TreemapHeader | chart::ChartClickKind::TreemapBody => {
-                let already_selected = self.selected == Some(hit.node_id);
-                let drill = already_selected
-                    && (hit.kind == chart::ChartClickKind::TreemapHeader || event.click_count >= 2);
-                self.selected = Some(hit.node_id);
-                if drill {
-                    self.focus = hit.node_id;
-                    self.hovered = None;
-                }
-                cx.notify();
-            }
+        let already_selected = self.selected == Some(hit.node_id);
+        let drill = already_selected
+            && (hit.kind == chart::ChartClickKind::SunburstSector
+                || hit.kind == chart::ChartClickKind::TreemapHeader
+                || event.click_count >= 2);
+        self.selected = Some(hit.node_id);
+        if drill {
+            self.focus = hit.node_id;
+            self.hovered = None;
         }
+        cx.notify();
     }
 
     pub fn click_node(&mut self, node_id: NodeId, click_count: usize, cx: &mut Context<Self>) {
