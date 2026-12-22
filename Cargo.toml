@@ -1,0 +1,37 @@
+[package]
+name = "zdisk-analyzer"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+rayon = "1.12"
+flume = "0.11"
+rfd = "0.18"
+thiserror = "2"
+time = { version = "0.3", features = ["local-offset"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Storage_FileSystem",
+  "Win32_System_IO",
+  "Win32_System_Threading",
+  "Win32_Security",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_System_Com",
+  "Win32_System_WindowsProgramming",
+] }
+ntfs-reader = "0.6"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# gpui-macros 0.3.0 uses the nightly-only `str::trim_prefix`; patch it to the
+# stable equivalent so the app builds on stable Rust.
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }
+gpui-macros = { path = "vendor/gpui-macros" }

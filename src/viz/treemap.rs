@@ -1,0 +1,381 @@
+use gpui::Rgba;
+
+use crate::scan::tree::{NodeId, Tree};
+use crate::viz::palette;
+
+pub const MIN_AREA: f32 = 4.0;
+pub const HEADER_HEIGHT: f32 = 16.0;
+pub const HEADER_MIN_W: f32 = 48.0;
+pub const HEADER_MIN_H: f32 = 28.0;
+pub const INNER_INSET: f32 = 1.0;
+pub const MAX_DEPTH: u32 = 12;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub fn area(&self) -> f32 {
+        self.w.max(0.0) * self.h.max(0.0)
+    }
+}
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub struct TreemapRect {
+    pub node_id: NodeId,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub depth: u32,
+    pub color: Rgba,
+    pub is_dir: bool,
+    pub top_index: usize,
+}
+
+impl TreemapRect {
+    pub fn area(&self) -> f32 {
+        self.w.max(0.0) * self.h.max(0.0)
+    }
+
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x <= self.x + self.w && y >= self.y && y <= self.y + self.h
+    }
+
+    pub fn header_height(&self) -> f32 {
+        if self.is_dir && self.w >= HEADER_MIN_W && self.h >= HEADER_MIN_H {
+            HEADER_HEIGHT
+        } else {
+            0.0
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TreemapLayout {
+    pub rects: Vec<TreemapRect>,
+}
+
+impl TreemapLayout {
+    /// Lay out the children of `focus` inside a `width` x `height` viewport.
+    /// Rectangles are emitted parent-first (pre-order), so hit testing can scan
+    /// in reverse to find the deepest node under the cursor.
+    pub fn compute(tree: &Tree, focus: NodeId, width: f32, height: f32) -> Self {
+        let mut layout = Self { rects: Vec::new() };
+        if width <= 0.0 || height <= 0.0 {
+            return layout;
+        }
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: width,
+            h: height,
+        };
+        layout.layout_children(tree, focus, rect, 1, None);
+        layout
+    }
+
+    fn layout_children(
+        &mut self,
+        tree: &Tree,
+        parent: NodeId,
+        rect: Rect,
+        depth: u32,
+        inherited_top: Option<usize>,
+    ) {
+        if depth > MAX_DEPTH || rect.w < 2.0 || rect.h < 2.0 {
+            return;
+        }
+        let mut items: Vec<(NodeId, f64)> = tree
+            .node(parent)
+            .children
+            .iter()
+            .filter_map(|&id| {
+                let size = tree.node(id).size;
+                (size > 0).then_some((id, size as f64))
+            })
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        items.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+        let mut placed = Vec::with_capacity(items.len());
+        squarify(&items, rect, &mut placed);
+
+        for (index, (node_id, child_rect)) in placed.into_iter().enumerate() {
+            let top_index = inherited_top.unwrap_or(index);
+            let color = palette::color_for(top_index, depth);
+            let node = tree.node(node_id);
+            let is_dir = node.is_dir();
+            let visible =
+                child_rect.w >= 1.0 && child_rect.h >= 1.0 && child_rect.area() >= MIN_AREA;
+            if visible {
+                self.rects.push(TreemapRect {
+                    node_id,
+                    x: child_rect.x,
+                    y: child_rect.y,
+                    w: child_rect.w,
+                    h: child_rect.h,
+                    depth,
+                    color,
+                    is_dir,
+                    top_index,
+                });
+            }
+            if visible && is_dir && !node.children.is_empty() {
+                let header = if child_rect.w >= HEADER_MIN_W && child_rect.h >= HEADER_MIN_H {
+                    HEADER_HEIGHT
+                } else {
+                    0.0
+                };
+                let inner = Rect {
+                    x: child_rect.x + INNER_INSET,
+                    y: child_rect.y + header + INNER_INSET,
+                    w: child_rect.w - INNER_INSET * 2.0,
+                    h: child_rect.h - header - INNER_INSET * 2.0,
+                };
+                if inner.w > 1.0 && inner.h > 1.0 {
+                    self.layout_children(tree, node_id, inner, depth + 1, Some(top_index));
+                }
+            }
+        }
+    }
+
+    /// Deepest rectangle containing the point (local chart coordinates).
+    pub fn hit_test(&self, x: f32, y: f32) -> Option<&TreemapRect> {
+        self.rects.iter().rev().find(|r| r.contains(x, y))
+    }
+
+    /// Rectangles that are large enough to carry a text label, largest first.
+    pub fn label_candidates(&self, limit: usize) -> Vec<&TreemapRect> {
+        let mut candidates: Vec<&TreemapRect> = self
+            .rects
+            .iter()
+            .filter(|r| r.w >= 56.0 && r.h >= 22.0)
+            .collect();
+        candidates.sort_by(|a, b| b.area().total_cmp(&a.area()));
+        candidates.truncate(limit);
+        candidates
+    }
+}
+
+fn worst_ratio(areas: &[f64], row_sum: f64, side: f64) -> f64 {
+    let mut max = f64::MIN;
+    let mut min = f64::MAX;
+    for &a in areas {
+        if a > max {
+            max = a;
+        }
+        if a < min {
+            min = a;
+        }
+    }
+    if min <= 0.0 || side <= 0.0 || row_sum <= 0.0 {
+        return f64::INFINITY;
+    }
+    let s2 = row_sum * row_sum;
+    let side2 = side * side;
+    (side2 * max / s2).max(s2 / (side2 * min))
+}
+
+/// Squarified treemap (Bruls, Huizing, van Wijk). Items are laid out in the
+/// given order; the output order matches the input order.
+fn squarify(items: &[(NodeId, f64)], rect: Rect, out: &mut Vec<(NodeId, Rect)>) {
+    let total: f64 = items.iter().map(|i| i.1).sum();
+    let rect_area = rect.w as f64 * rect.h as f64;
+    if total <= 0.0 || rect_area <= 0.0 {
+        return;
+    }
+    let scale = rect_area / total;
+    let areas: Vec<f64> = items.iter().map(|i| i.1 * scale).collect();
+
+    let mut remaining = rect;
+    let mut idx = 0usize;
+    while idx < items.len() {
+        if remaining.w <= 0.0 || remaining.h <= 0.0 {
+            // No space left: emit zero-sized rectangles so output order is kept.
+            for &(id, _) in &items[idx..] {
+                out.push((
+                    id,
+                    Rect {
+                        x: remaining.x,
+                        y: remaining.y,
+                        w: 0.0,
+                        h: 0.0,
+                    },
+                ));
+            }
+            break;
+        }
+        let side = remaining.w.min(remaining.h) as f64;
+        let mut row_end = idx + 1;
+        let mut row_sum = areas[idx];
+        let mut best = worst_ratio(&areas[idx..row_end], row_sum, side);
+        while row_end < items.len() {
+            let new_sum = row_sum + areas[row_end];
+            let new_worst = worst_ratio(&areas[idx..=row_end], new_sum, side);
+            if new_worst > best {
+                break;
+            }
+            row_sum = new_sum;
+            best = new_worst;
+            row_end += 1;
+        }
+
+        if remaining.w >= remaining.h {
+            let strip_w = ((row_sum / remaining.h as f64) as f32).clamp(0.0, remaining.w);
+            let mut cy = remaining.y;
+            for k in idx..row_end {
+                let cell_h = if k + 1 == row_end {
+                    (remaining.y + remaining.h - cy).max(0.0)
+                } else {
+                    (areas[k] / row_sum) as f32 * remaining.h
+                };
+                out.push((
+                    items[k].0,
+                    Rect {
+                        x: remaining.x,
+                        y: cy,
+                        w: strip_w,
+                        h: cell_h,
+                    },
+                ));
+                cy += cell_h;
+            }
+            remaining.x += strip_w;
+            remaining.w = (remaining.w - strip_w).max(0.0);
+        } else {
+            let strip_h = ((row_sum / remaining.w as f64) as f32).clamp(0.0, remaining.h);
+            let mut cx = remaining.x;
+            for k in idx..row_end {
+                let cell_w = if k + 1 == row_end {
+                    (remaining.x + remaining.w - cx).max(0.0)
+                } else {
+                    (areas[k] / row_sum) as f32 * remaining.w
+                };
+                out.push((
+                    items[k].0,
+                    Rect {
+                        x: cx,
+                        y: remaining.y,
+                        w: cell_w,
+                        h: strip_h,
+                    },
+                ));
+                cx += cell_w;
+            }
+            remaining.y += strip_h;
+            remaining.h = (remaining.h - strip_h).max(0.0);
+        }
+        idx = row_end;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scan::tree::{NodeKind, RawNode, Tree};
+    use std::path::PathBuf;
+
+    fn tree_from(children: Vec<RawNode>) -> Tree {
+        let root = RawNode {
+            name: "root".into(),
+            kind: NodeKind::Dir,
+            size: 0,
+            modified: None,
+            error_count: 0,
+            children,
+        };
+        Tree::from_raw(PathBuf::from(r"C:\data"), "data".to_string(), root)
+    }
+
+    fn files(sizes: &[u64]) -> Vec<RawNode> {
+        sizes
+            .iter()
+            .enumerate()
+            .map(|(i, &s)| RawNode::file(format!("f{i}.bin"), s, None))
+            .collect()
+    }
+
+    #[test]
+    fn tiles_viewport_without_overlap() {
+        let tree = tree_from(files(&[500, 300, 150, 40, 10]));
+        let layout = TreemapLayout::compute(&tree, 0, 400.0, 300.0);
+        assert_eq!(layout.rects.len(), 5);
+        let area: f32 = layout.rects.iter().map(|r| r.area()).sum();
+        assert!((area - 400.0 * 300.0).abs() < 1.0, "area = {area}");
+        for r in &layout.rects {
+            assert!(r.x >= -0.01 && r.y >= -0.01);
+            assert!(r.x + r.w <= 400.01 && r.y + r.h <= 300.01);
+        }
+        for (i, a) in layout.rects.iter().enumerate() {
+            for b in layout.rects.iter().skip(i + 1) {
+                let ox = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
+                let oy = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+                assert!(ox <= 0.01 || oy <= 0.01, "overlap between {a:?} and {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn aspect_ratios_stay_reasonable() {
+        let tree = tree_from(files(&[400, 100, 100, 100, 100, 50, 50, 50, 50]));
+        let layout = TreemapLayout::compute(&tree, 0, 400.0, 400.0);
+        for r in &layout.rects {
+            let ratio = (r.w / r.h).max(r.h / r.w);
+            assert!(ratio < 8.0, "ratio {ratio} for {:?}", r);
+        }
+    }
+
+    #[test]
+    fn nested_children_are_inside_parent_and_hit_tested_deepest() {
+        let root = RawNode {
+            name: "root".into(),
+            kind: NodeKind::Dir,
+            size: 0,
+            modified: None,
+            error_count: 0,
+            children: vec![RawNode {
+                name: "dir".into(),
+                kind: NodeKind::Dir,
+                size: 0,
+                modified: None,
+                error_count: 0,
+                children: vec![RawNode::file("inner.bin", 100, None)],
+            }],
+        };
+        let tree = Tree::from_raw(PathBuf::from(r"C:\data"), "data".to_string(), root);
+        let layout = TreemapLayout::compute(&tree, 0, 300.0, 200.0);
+        // parent dir + inner file
+        assert_eq!(layout.rects.len(), 2);
+        let dir_rect = layout.rects[0].clone();
+        let file_rect = layout.rects[1].clone();
+        assert_eq!(layout.rects[0].depth, 1);
+        assert_eq!(layout.rects[1].depth, 2);
+        assert!(file_rect.x >= dir_rect.x && file_rect.y >= dir_rect.y);
+        assert!(file_rect.x + file_rect.w <= dir_rect.x + dir_rect.w + 0.01);
+        assert!(file_rect.y + file_rect.h <= dir_rect.y + dir_rect.h + 0.01);
+        let cx = file_rect.x + file_rect.w / 2.0;
+        let cy = file_rect.y + file_rect.h / 2.0;
+        let hit = layout.hit_test(cx, cy).unwrap();
+        assert_eq!(hit.node_id, file_rect.node_id);
+        // the header strip still hits the directory
+        let hit = layout.hit_test(dir_rect.x + 2.0, dir_rect.y + 4.0).unwrap();
+        assert_eq!(hit.node_id, dir_rect.node_id);
+        assert!(layout.hit_test(1000.0, 1000.0).is_none());
+    }
+
+    #[test]
+    fn tiny_items_are_skipped() {
+        let sizes: Vec<u64> = (0..2000).map(|_| 1).collect();
+        let tree = tree_from(files(&sizes));
+        let layout = TreemapLayout::compute(&tree, 0, 60.0, 60.0);
+        assert!(layout.rects.is_empty(), "{} rects", layout.rects.len());
+    }
+}
