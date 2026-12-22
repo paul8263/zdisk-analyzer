@@ -16,7 +16,7 @@ use crate::util::format::{format_bytes, format_percent};
 use crate::viz::ViewMode;
 use crate::viz::palette;
 use crate::viz::sunburst::SunburstLayout;
-use crate::viz::treemap::TreemapLayout;
+use crate::viz::treemap::{Rect, TreemapLayout};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChartKey {
@@ -62,6 +62,9 @@ pub struct TreemapAnim {
     pub start: Instant,
     /// +1.0 when drilling down (zoom in), -1.0 when going up (zoom out).
     pub direction: f32,
+    /// On drill-down: the drilled directory's rect in `from` (layout coordinates).
+    /// On go-up: the directory's rect in `to` (layout coordinates).
+    pub anchor: Option<Rect>,
 }
 
 /// Recompute the chart layout if the tree, focus, view mode or chart size
@@ -129,12 +132,24 @@ pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) -> Option<u64>
                     started = Some(id);
                 }
                 (ChartLayout::Treemap(old), ChartLayout::Treemap(new_layout)) => {
+                    let anchor = if direction > 0.0 {
+                        old.rects.iter().find(|r| r.node_id == key.focus)
+                    } else {
+                        new_layout.rects.iter().find(|r| r.node_id == old_key.focus)
+                    }
+                    .map(|r| Rect {
+                        x: r.x,
+                        y: r.y,
+                        w: r.w,
+                        h: r.h,
+                    });
                     view.treemap_anim = Some(TreemapAnim {
                         id,
                         from: old,
                         to: new_layout.clone(),
                         start: Instant::now(),
                         direction,
+                        anchor,
                     });
                     started = Some(id);
                 }
@@ -209,7 +224,7 @@ pub fn render_chart(
             let raw = (a.start.elapsed().as_secs_f32() / TREEMAP_ANIM_DURATION.as_secs_f32())
                 .clamp(0.0, 1.0);
             let eased = 1.0 - (1.0 - raw).powi(3);
-            (a.from.clone(), a.to.clone(), eased, a.direction)
+            (a.from.clone(), a.to.clone(), eased, a.direction, a.anchor)
         })
     } else {
         None
@@ -226,10 +241,11 @@ pub fn render_chart(
         };
         match layout {
             ChartLayout::Treemap(l) => {
-                if let Some((from, to, eased, direction)) = &paint_treemap_anim {
+                if let Some((from, to, eased, direction, anchor)) = &paint_treemap_anim {
                     paint_treemap_transition(
                         from,
                         to,
+                        *anchor,
                         bounds.origin,
                         hovered,
                         selected,
@@ -555,12 +571,15 @@ fn paint_treemap(
     selected: Option<NodeId>,
     window: &mut Window,
 ) {
-    paint_treemap_layer(
+    paint_treemap_mapped(
         layout,
         origin,
-        layout.width,
-        layout.height,
-        1.0,
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            w: layout.width,
+            h: layout.height,
+        },
         1.0,
         hovered,
         selected,
@@ -569,11 +588,17 @@ fn paint_treemap(
 }
 
 /// Paint a zoom (drill down) or shrink (go up) transition between two treemap
-/// layouts: the old tiles zoom and fade out while the new tiles settle into place.
+/// layouts. The outgoing layout stays opaque underneath so the chart background
+/// never bleeds through, and both layouts move geometrically into place:
+/// - Drill down: the parent layout zooms so the drilled directory fills the
+///   viewport, while the new layout expands from that directory's tile.
+/// - Go up: the parent layout is already in place underneath while the current
+///   layout shrinks into the directory's tile position in the parent.
 #[allow(clippy::too_many_arguments)]
 fn paint_treemap_transition(
     from: &TreemapLayout,
     to: &TreemapLayout,
+    anchor: Option<Rect>,
     origin: Point<Pixels>,
     hovered: Option<NodeId>,
     selected: Option<NodeId>,
@@ -581,95 +606,123 @@ fn paint_treemap_transition(
     direction: f32,
     window: &mut Window,
 ) {
+    let vw = to.width;
+    let vh = to.height;
+    if vw <= 0.0 || vh <= 0.0 {
+        return;
+    }
+    let full = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: vw,
+        h: vh,
+    };
+    let anchor = anchor.filter(|a| a.w > 0.0 && a.h > 0.0);
+
     if direction >= 0.0 {
-        // Drill down: old zooms in and fades out, new grows from slightly smaller.
-        paint_treemap_layer(
-            from,
-            origin,
-            to.width,
-            to.height,
-            1.0 + 0.18 * t,
-            1.0 - t,
-            None,
-            None,
-            window,
-        );
-        paint_treemap_layer(
-            to,
-            origin,
-            to.width,
-            to.height,
-            0.86 + 0.14 * t,
-            t,
-            hovered,
-            selected,
-            window,
-        );
+        // Drill down: the old layout zooms about the drilled tile until the tile
+        // fills the viewport; the new layout rides inside that tile's screen rect
+        // and fades in on top.
+        if from.width <= 0.0 || from.height <= 0.0 {
+            paint_treemap_mapped(to, origin, full, t, hovered, selected, window);
+            return;
+        }
+        let s0x = vw / from.width;
+        let s0y = vh / from.height;
+        let c0x = from.width * 0.5;
+        let c0y = from.height * 0.5;
+        let (c1x, c1y, s1x, s1y) = match anchor {
+            Some(a) => (
+                a.x + a.w * 0.5,
+                a.y + a.h * 0.5,
+                vw / a.w,
+                vh / a.h,
+            ),
+            None => (c0x, c0y, s0x, s0y),
+        };
+        // Interpolate zoom exponentially and the camera center linearly so the
+        // zoom speed feels uniform.
+        let sx = s0x * (s1x / s0x).powf(t);
+        let sy = s0y * (s1y / s0y).powf(t);
+        let cx = c0x + (c1x - c0x) * t;
+        let cy = c0y + (c1y - c0y) * t;
+        let bx = vw * 0.5 - cx * sx;
+        let by = vh * 0.5 - cy * sy;
+        let old_dest = Rect {
+            x: bx,
+            y: by,
+            w: from.width * sx,
+            h: from.height * sy,
+        };
+        paint_treemap_mapped(from, origin, old_dest, 1.0, None, None, window);
+
+        let new_dest = match anchor {
+            Some(a) => Rect {
+                x: bx + a.x * sx,
+                y: by + a.y * sy,
+                w: a.w * sx,
+                h: a.h * sy,
+            },
+            None => full,
+        };
+        paint_treemap_mapped(to, origin, new_dest, t, hovered, selected, window);
     } else {
-        // Go up: old shrinks and fades out, new contracts from slightly larger.
-        paint_treemap_layer(
-            from,
-            origin,
-            to.width,
-            to.height,
-            1.0 - 0.14 * t,
-            1.0 - t,
-            None,
-            None,
-            window,
-        );
-        paint_treemap_layer(
-            to,
-            origin,
-            to.width,
-            to.height,
-            1.18 - 0.18 * t,
-            t,
-            hovered,
-            selected,
-            window,
-        );
+        // Go up: draw the parent layout in place, then shrink the current layout
+        // into the directory's tile rect, fading out just before the end so the
+        // parent's own rendering of that tile takes over without a pop.
+        paint_treemap_mapped(to, origin, full, 1.0, hovered, selected, window);
+        if from.width <= 0.0 || from.height <= 0.0 {
+            return;
+        }
+        let dest = match anchor {
+            Some(a) => Rect {
+                x: a.x * t,
+                y: a.y * t,
+                w: vw + (a.w - vw) * t,
+                h: vh + (a.h - vh) * t,
+            },
+            None => full,
+        };
+        let alpha = match anchor {
+            Some(_) => {
+                let fade = ((t - 0.8) / 0.2).clamp(0.0, 1.0);
+                1.0 - fade * fade * (3.0 - 2.0 * fade)
+            }
+            None => 1.0 - t,
+        };
+        paint_treemap_mapped(from, origin, dest, alpha, None, None, window);
     }
 }
 
+/// Paint `layout` mapped from its layout space into `dest` (local chart
+/// coordinates, which may extend beyond the viewport while zooming).
 #[allow(clippy::too_many_arguments)]
-fn paint_treemap_layer(
+fn paint_treemap_mapped(
     layout: &TreemapLayout,
     origin: Point<Pixels>,
-    target_w: f32,
-    target_h: f32,
-    scale: f32,
+    dest: Rect,
     alpha: f32,
     hovered: Option<NodeId>,
     selected: Option<NodeId>,
     window: &mut Window,
 ) {
     if alpha <= 0.01
-        || scale <= 0.01
+        || dest.w <= 0.0
+        || dest.h <= 0.0
         || layout.width <= 0.0
         || layout.height <= 0.0
-        || target_w <= 0.0
-        || target_h <= 0.0
     {
         return;
     }
-    // Fit the source layout into the target viewport (the details panel may open
-    // or close while drilling), then zoom about the viewport center.
-    let fit_x = target_w / layout.width;
-    let fit_y = target_h / layout.height;
-    let cx = target_w * 0.5;
-    let cy = target_h * 0.5;
+    let scale_x = dest.w / layout.width;
+    let scale_y = dest.h / layout.height;
     let border_color: Hsla = with_alpha(bg_chart(), alpha).into();
 
     for r in &layout.rects {
-        let bx = r.x * fit_x;
-        let by = r.y * fit_y;
-        let bw = r.w * fit_x;
-        let bh = r.h * fit_y;
-        let x = cx + (bx - cx) * scale;
-        let y = cy + (by - cy) * scale;
-        let w = bw * scale;
-        let h = bh * scale;
+        let x = dest.x + r.x * scale_x;
+        let y = dest.y + r.y * scale_y;
+        let w = r.w * scale_x;
+        let h = r.h * scale_y;
         let bounds = Bounds {
             origin: point(origin.x + px(x), origin.y + px(y)),
             size: size(px(w), px(h)),
@@ -686,7 +739,7 @@ fn paint_treemap_layer(
             border_color,
             BorderStyle::Solid,
         ));
-        let header = r.header_height() * fit_y * scale;
+        let header = r.header_height() * scale_y;
         if header > 0.0 {
             let header_bounds = Bounds {
                 origin: bounds.origin,
