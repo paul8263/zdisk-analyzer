@@ -2,6 +2,10 @@
 name = "zdisk-analyzer"
 version = "0.1.0"
 edition = "2024"
+build = "build.rs"
+
+[build-dependencies]
+embed-resource = "3"
 
 [dependencies]
 gpui = "=0.3.0"

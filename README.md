@@ -4,7 +4,7 @@
 
 ## 功能
 
-- 列出本机固定/可移动磁盘及容量占用
+- 列出本机固定/可移动磁盘及容量占用，侧栏可展开/收起（默认收起为窄栏）
 - 扫描磁盘或任意文件夹（标准多线程遍历；NTFS 卷根目录支持 MFT 直读快速模式）
 - 方块图（Treemap）与圆环图（Sunburst）两种视图，工具栏切换
 - 悬停高亮与信息提示、单击目录下钻、面包屑 / `Backspace` 返回上级
@@ -42,6 +42,13 @@ powershell -ExecutionPolicy Bypass -File scripts\build-portable.ps1
 cargo test
 ```
 
+## 应用图标
+
+- `assets/icon.svg`：矢量源文件（深色圆角底板 + 彩色分段圆环 + 字母 Z）
+- `assets/icon.ico` 与 `assets/icon-{16,24,32,48,64,128,256}.png`：多尺寸位图
+- `scripts/generate-icon.ps1`：重新生成全部 PNG 与 ICO
+- `build.rs` 通过 `embed-resource` 把 `assets/icon.ico` 嵌入 exe，资源管理器、任务栏和窗口标题栏都会显示该图标
+
 ## 关于 `vendor/`
 
 `gpui 0.3.0` 与 `gpui-macros 0.3.0` 使用了稳定版 Rust 尚未稳定的标准库 API
@@ -64,7 +71,10 @@ src/
   app.rs         根视图状态与交互逻辑
   scan/          树模型、标准遍历、MFT 扫描、磁盘枚举
   viz/           方块图 / 圆环图布局与配色
-  ui/            工具栏、侧栏、图表、详情面板、状态栏、对话框
+  ui/            工具栏、侧栏、图表、详情面板、状态栏、对话框、图标
   platform/       管理员检测、提权重启、资源管理器定位、回收站删除
   util/           字节/时间格式化与长路径处理
+assets/          应用图标（SVG / PNG / ICO）
+resources/       Windows 资源脚本（嵌入 exe 图标）
+scripts/         图标生成与便携版打包脚本
 ```
