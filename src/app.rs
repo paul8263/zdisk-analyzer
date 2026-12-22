@@ -70,6 +70,8 @@ pub struct AppView {
     next_toast_id: u64,
     scan_id: u64,
     pub chart_state: Rc<RefCell<ChartState>>,
+    pub sunburst_anim: Option<chart::SunburstAnim>,
+    pub next_anim_id: u64,
     pub last_scan_path: Option<PathBuf>,
     pub sidebar_expanded: bool,
     pub focus_handle: FocusHandle,
@@ -103,6 +105,8 @@ impl AppView {
             next_toast_id: 1,
             scan_id: 0,
             chart_state: Rc::new(RefCell::new(ChartState::default())),
+            sunburst_anim: None,
+            next_anim_id: 0,
             last_scan_path: None,
             // Expanded by default takes too much space; start as a compact rail.
             sidebar_expanded: false,
@@ -304,6 +308,7 @@ impl AppView {
                 self.scan_cancel = None;
                 self.scan_state = ScanState::Finished { mode, elapsed };
                 *self.chart_state.borrow_mut() = ChartState::default();
+                self.sunburst_anim = None;
                 cx.notify();
             }
             ScanEvent::Failed(message) => {
@@ -524,6 +529,7 @@ impl AppView {
         }
         self.tree_revision += 1;
         *self.chart_state.borrow_mut() = ChartState::default();
+        self.sunburst_anim = None;
         self.show_toast(
             format!("已移入回收站：{name}（{}）", format_bytes(info.size)),
             false,
@@ -580,7 +586,37 @@ impl Render for AppView {
             - if show_details { DETAILS_W } else { 0.0 })
         .max(1.0);
         let chart_h = (f32::from(viewport.height) - TOOLBAR_H - STATUS_H).max(1.0);
-        chart::ensure_layout(self, chart_w, chart_h);
+        if let Some(anim_id) = chart::ensure_layout(self, chart_w, chart_h) {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(16))
+                        .await;
+                    let done = this
+                        .update(cx, |view, cx| {
+                            let Some(anim) = view.sunburst_anim.as_ref() else {
+                                return true;
+                            };
+                            if anim.id != anim_id {
+                                return true;
+                            }
+                            if anim.start.elapsed() >= chart::SUNBURST_ANIM_DURATION {
+                                view.sunburst_anim = None;
+                                cx.notify();
+                                true
+                            } else {
+                                cx.notify();
+                                false
+                            }
+                        })
+                        .unwrap_or(true);
+                    if done {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
 
         let toolbar_el = toolbar::render_toolbar(self, cx);
         let sidebar_el = sidebar::render_sidebar(self, cx);

@@ -1,5 +1,6 @@
 use std::f32::consts::{PI, TAU};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
@@ -38,13 +39,29 @@ pub struct ChartState {
     pub key: Option<ChartKey>,
 }
 
-/// Recompute the chart layout if the tree, focus, view mode or chart size changed.
-pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) {
+pub const SUNBURST_ANIM_DURATION: Duration = Duration::from_millis(260);
+
+/// Active expand/collapse transition between two sunburst layouts.
+#[derive(Clone)]
+pub struct SunburstAnim {
+    pub id: u64,
+    pub from: Rc<SunburstLayout>,
+    pub to: Rc<SunburstLayout>,
+    pub start: Instant,
+    /// +1.0 when drilling down (zoom in), -1.0 when going up (zoom out).
+    pub direction: f32,
+}
+
+/// Recompute the chart layout if the tree, focus, view mode or chart size
+/// changed. Returns the id of a newly started sunburst transition, if any.
+pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) -> Option<u64> {
     let Some(tree) = view.tree.clone() else {
         let mut state = view.chart_state.borrow_mut();
         state.layout = None;
         state.key = None;
-        return;
+        drop(state);
+        view.sunburst_anim = None;
+        return None;
     };
     let key = ChartKey {
         revision: view.tree_revision,
@@ -53,12 +70,13 @@ pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) {
         width_bits: width.to_bits(),
         height_bits: height.to_bits(),
     };
-    {
+    let (old_key, old_layout) = {
         let state = view.chart_state.borrow();
         if state.key == Some(key) && state.layout.is_some() {
-            return;
+            return None;
         }
-    }
+        (state.key, state.layout.clone())
+    };
     let layout = match view.view_mode {
         ViewMode::Treemap => ChartLayout::Treemap(Rc::new(TreemapLayout::compute(
             &tree, view.focus, width, height,
@@ -67,9 +85,41 @@ pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) {
             &tree, view.focus, width, height,
         ))),
     };
+
+    view.sunburst_anim = None;
+    let mut started = None;
+    if view.view_mode == ViewMode::Sunburst
+        && let (Some(old_key), Some(ChartLayout::Sunburst(old))) = (old_key, old_layout)
+        && old_key.revision == key.revision
+        && old_key.mode == ViewMode::Sunburst
+        && old_key.focus != key.focus
+        && let ChartLayout::Sunburst(new_layout) = &layout
+    {
+        let direction = if tree.is_ancestor(old_key.focus, key.focus) {
+            1.0
+        } else if tree.is_ancestor(key.focus, old_key.focus) {
+            -1.0
+        } else {
+            0.0
+        };
+        if direction != 0.0 {
+            view.next_anim_id += 1;
+            let id = view.next_anim_id;
+            view.sunburst_anim = Some(SunburstAnim {
+                id,
+                from: old,
+                to: new_layout.clone(),
+                start: Instant::now(),
+                direction,
+            });
+            started = Some(id);
+        }
+    }
+
     let mut state = view.chart_state.borrow_mut();
     state.layout = Some(layout);
     state.key = Some(key);
+    started
 }
 
 fn local_point(view: &AppView, position: Point<Pixels>) -> (f32, f32) {
@@ -117,6 +167,18 @@ pub fn render_chart(
     let hovered = view.hovered;
     let selected = view.selected;
     let paint_layout = layout.clone();
+    let anim = if view.view_mode == ViewMode::Sunburst {
+        view.sunburst_anim.as_ref().map(|a| {
+            let raw = (a.start.elapsed().as_secs_f32() / SUNBURST_ANIM_DURATION.as_secs_f32())
+                .clamp(0.0, 1.0);
+            let eased = 1.0 - (1.0 - raw).powi(3);
+            (a.from.clone(), a.to.clone(), eased, a.direction)
+        })
+    } else {
+        None
+    };
+    let center_opacity = anim.as_ref().map(|(_, _, eased, _)| *eased).unwrap_or(1.0);
+    let paint_anim = anim.clone();
 
     let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _cx: &mut App| {
         let Some(layout) = &paint_layout else {
@@ -124,7 +186,22 @@ pub fn render_chart(
         };
         match layout {
             ChartLayout::Treemap(l) => paint_treemap(l, bounds.origin, hovered, selected, window),
-            ChartLayout::Sunburst(l) => paint_sunburst(l, bounds.origin, hovered, selected, window),
+            ChartLayout::Sunburst(l) => {
+                if let Some((from, to, eased, direction)) = &paint_anim {
+                    paint_sunburst_transition(
+                        from,
+                        to,
+                        bounds.origin,
+                        hovered,
+                        selected,
+                        *eased,
+                        *direction,
+                        window,
+                    );
+                } else {
+                    paint_sunburst(l, bounds.origin, hovered, selected, window);
+                }
+            }
         }
     };
 
@@ -274,6 +351,7 @@ pub fn render_chart(
                 .items_center()
                 .justify_center()
                 .gap_1()
+                .opacity(center_opacity)
                 .child(
                     div()
                         .text_sm()
@@ -462,35 +540,156 @@ fn paint_sunburst(
     selected: Option<NodeId>,
     window: &mut Window,
 ) {
+    paint_sunburst_layer(
+        layout,
+        origin,
+        layout.center_x,
+        layout.center_y,
+        hovered,
+        selected,
+        1.0,
+        0.0,
+        1.0,
+        window,
+    );
+}
+
+/// Paint an expand (drill down) or collapse (go up) transition between two
+/// sunburst layouts: the old ring scales and fades out while the new ring grows
+/// or shrinks into place with a slight counter-rotation.
+#[allow(clippy::too_many_arguments)]
+fn paint_sunburst_transition(
+    from: &SunburstLayout,
+    to: &SunburstLayout,
+    origin: Point<Pixels>,
+    hovered: Option<NodeId>,
+    selected: Option<NodeId>,
+    t: f32,
+    direction: f32,
+    window: &mut Window,
+) {
+    let rotation = 0.20;
+    // The details panel may open or close when drilling, changing the chart
+    // width; keep both rings centered on the new layout and match radii.
+    let radius_scale = if from.outer_radius > 0.0 {
+        to.outer_radius / from.outer_radius
+    } else {
+        1.0
+    };
+    if direction >= 0.0 {
+        // Drill down: old expands and fades out, new grows from small and fades in.
+        paint_sunburst_layer(
+            from,
+            origin,
+            to.center_x,
+            to.center_y,
+            None,
+            None,
+            (1.0 + 0.35 * t) * radius_scale,
+            -rotation * t,
+            1.0 - t,
+            window,
+        );
+        paint_sunburst_layer(
+            to,
+            origin,
+            to.center_x,
+            to.center_y,
+            hovered,
+            selected,
+            0.55 + 0.45 * t,
+            rotation * (1.0 - t),
+            t,
+            window,
+        );
+    } else {
+        // Go up: old shrinks and fades out, new contracts from large and fades in.
+        paint_sunburst_layer(
+            from,
+            origin,
+            to.center_x,
+            to.center_y,
+            None,
+            None,
+            (1.0 - 0.45 * t) * radius_scale,
+            rotation * t,
+            1.0 - t,
+            window,
+        );
+        paint_sunburst_layer(
+            to,
+            origin,
+            to.center_x,
+            to.center_y,
+            hovered,
+            selected,
+            1.35 - 0.35 * t,
+            -rotation * (1.0 - t),
+            t,
+            window,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_sunburst_layer(
+    layout: &SunburstLayout,
+    origin: Point<Pixels>,
+    center_x: f32,
+    center_y: f32,
+    hovered: Option<NodeId>,
+    selected: Option<NodeId>,
+    scale: f32,
+    rotation: f32,
+    alpha: f32,
+    window: &mut Window,
+) {
+    if alpha <= 0.01 || scale <= 0.01 {
+        return;
+    }
     let ox = f32::from(origin.x);
     let oy = f32::from(origin.y);
-    let cx = ox + layout.center_x;
-    let cy = oy + layout.center_y;
-    let cr = layout.center_radius;
+    let cx = ox + center_x;
+    let cy = oy + center_y;
+    let cr = layout.center_radius * scale;
 
     let center_bounds = Bounds {
         origin: point(px(cx - cr), px(cy - cr)),
         size: size(px(cr * 2.0), px(cr * 2.0)),
     };
-    let border_color: Hsla = bg_chart().into();
+    let border_color: Hsla = with_alpha(bg_chart(), alpha).into();
     window.paint_quad(quad(
         center_bounds,
         Corners::all(px(cr)),
-        bg_panel(),
+        with_alpha(bg_panel(), alpha),
         px(1.0),
         border_color,
         BorderStyle::Solid,
     ));
 
     for sector in &layout.sectors {
-        let Some(path) = sector_path(cx, cy, sector.r0, sector.r1, sector.a0, sector.a1) else {
+        let Some(path) = sector_path(
+            cx,
+            cy,
+            sector.r0 * scale,
+            sector.r1 * scale,
+            sector.a0 + rotation,
+            sector.a1 + rotation,
+        ) else {
             continue;
         };
         let mut color = sector.color;
         if hovered == Some(sector.node_id) || selected == Some(sector.node_id) {
             color = palette::hover_color(color);
         }
-        window.paint_path(path, color);
+        window.paint_path(path, with_alpha(color, alpha));
+    }
+}
+
+fn with_alpha(color: Rgba, alpha: f32) -> Rgba {
+    Rgba {
+        a: color.a * alpha.clamp(0.0, 1.0),
+        ..color
     }
 }
 
