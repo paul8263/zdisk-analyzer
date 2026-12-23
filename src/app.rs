@@ -102,7 +102,7 @@ pub struct AppView {
     next_highlight_id: u64,
     scan_id: u64,
     pub chart_state: Rc<RefCell<ChartState>>,
-    pub details_insights: RefCell<Option<details::InsightsCache>>,
+    pub details_insights: RefCell<details::InsightsStore>,
     details_pending: RefCell<Option<(u64, NodeId)>>,
     pub sunburst_anim: Option<chart::SunburstAnim>,
     pub treemap_anim: Option<chart::TreemapAnim>,
@@ -160,7 +160,7 @@ impl AppView {
             next_highlight_id: 0,
             scan_id: 0,
             chart_state: Rc::new(RefCell::new(ChartState::default())),
-            details_insights: RefCell::new(None),
+            details_insights: RefCell::new(details::InsightsStore::default()),
             details_pending: RefCell::new(None),
             sunburst_anim: None,
             treemap_anim: None,
@@ -485,6 +485,36 @@ impl AppView {
         None
     }
 
+    fn prune_focus_history(&mut self) {
+        let Some(tree) = self.tree.as_ref() else {
+            self.focus_history.clear();
+            self.focus_history_index = 0;
+            return;
+        };
+        let old_index = self.focus_history_index;
+        let mut history = Vec::with_capacity(self.focus_history.len());
+        let mut mapped_index = None;
+        for (i, id) in self.focus_history.iter().copied().enumerate() {
+            let valid = tree.nodes.get(id as usize).is_some_and(|n| n.is_dir())
+                && tree.is_ancestor(tree.root, id);
+            if valid {
+                if i == old_index {
+                    mapped_index = Some(history.len());
+                }
+                history.push(id);
+            }
+        }
+        if history.is_empty() {
+            history.push(tree.root);
+        }
+        let index = mapped_index
+            .or_else(|| history.iter().position(|&id| id == self.focus))
+            .unwrap_or(history.len() - 1)
+            .min(history.len() - 1);
+        self.focus_history = history;
+        self.focus_history_index = index;
+    }
+
     pub fn can_go_back(&self) -> bool {
         self.focus_history_index > 0
             && self
@@ -706,7 +736,7 @@ impl AppView {
 
     fn ensure_details_insights(&mut self, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else {
-            *self.details_insights.borrow_mut() = None;
+            self.details_insights.borrow_mut().clear();
             *self.details_pending.borrow_mut() = None;
             return;
         };
@@ -723,10 +753,12 @@ impl AppView {
             return;
         }
         let revision = self.tree_revision;
-        if matches!(
-            self.details_insights.borrow().as_ref(),
-            Some(cache) if cache.matches(revision, node_id)
-        ) {
+        if self
+            .details_insights
+            .borrow()
+            .get(revision, node_id)
+            .is_some()
+        {
             *self.details_pending.borrow_mut() = None;
             return;
         }
@@ -746,15 +778,18 @@ impl AppView {
         cx.spawn(async move |this, cx| {
             if let Ok(insights) = rx.recv_async().await {
                 let _ = this.update(cx, |view, cx| {
-                    if view.tree_revision == revision && view.selected == Some(node_id) {
-                        *view.details_insights.borrow_mut() =
-                            Some(details::InsightsCache::new(revision, node_id, insights));
-                        *view.details_pending.borrow_mut() = None;
-                        cx.notify();
-                    } else {
+                    {
                         let mut pending = view.details_pending.borrow_mut();
                         if *pending == Some((revision, node_id)) {
                             *pending = None;
+                        }
+                    }
+                    if view.tree_revision == revision {
+                        view.details_insights
+                            .borrow_mut()
+                            .insert(details::InsightsCache::new(revision, node_id, insights));
+                        if view.selected == Some(node_id) {
+                            cx.notify();
                         }
                     }
                 });
@@ -1242,6 +1277,7 @@ impl AppView {
         if let Some(fallback) = focus_fallback {
             self.record_focus(fallback);
         }
+        self.prune_focus_history();
         self.tree_revision += 1;
         *self.chart_state.borrow_mut() = ChartState::default();
         self.sunburst_anim = None;

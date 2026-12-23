@@ -71,6 +71,44 @@ impl InsightsCache {
     }
 }
 
+pub const INSIGHTS_CACHE_CAPACITY: usize = 4;
+
+/// Small most-recently-used cache of directory insights. Entries from older
+/// tree revisions are dropped when a new result is inserted.
+#[derive(Default)]
+pub struct InsightsStore {
+    entries: Vec<InsightsCache>,
+}
+
+impl InsightsStore {
+    pub fn get(&self, revision: u64, node_id: NodeId) -> Option<&InsightsCache> {
+        self.entries.iter().find(|c| c.matches(revision, node_id))
+    }
+
+    pub fn touch(&mut self, revision: u64, node_id: NodeId) {
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|c| c.matches(revision, node_id))
+        {
+            let entry = self.entries.remove(index);
+            self.entries.insert(0, entry);
+        }
+    }
+
+    pub fn insert(&mut self, cache: InsightsCache) {
+        self.entries
+            .retain(|c| !c.matches(cache.revision, cache.node_id));
+        self.entries.retain(|c| c.revision == cache.revision);
+        self.entries.insert(0, cache);
+        self.entries.truncate(INSIGHTS_CACHE_CAPACITY);
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
 pub fn compute_insights(tree: &Tree, root: NodeId) -> DirectoryInsights {
     let mut by_ext: HashMap<String, (u64, u32)> = HashMap::new();
     let mut largest: Vec<(NodeId, u64)> = Vec::new();
@@ -120,10 +158,10 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let marked_parent = view.marked_parent(node_id);
 
     let insights = if node.is_dir() && !node.children.is_empty() {
-        let cache = view.details_insights.borrow();
-        cache
-            .as_ref()
-            .filter(|c| c.revision == view.tree_revision && c.node_id == node_id)
+        let mut store = view.details_insights.borrow_mut();
+        store.touch(view.tree_revision, node_id);
+        store
+            .get(view.tree_revision, node_id)
             .map(|c| c.insights.clone())
     } else {
         None
@@ -716,4 +754,28 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 ),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn insights_store_is_bounded_and_drops_old_revisions() {
+        let mut store = InsightsStore::default();
+        for node in 0..6 {
+            store.insert(InsightsCache::new(1, node, DirectoryInsights::default()));
+        }
+        assert_eq!(store.entries.len(), INSIGHTS_CACHE_CAPACITY);
+        assert!(store.get(1, 5).is_some());
+        assert!(store.get(1, 0).is_none());
+
+        store.touch(1, 2);
+        assert!(store.entries.first().is_some_and(|c| c.matches(1, 2)));
+
+        store.insert(InsightsCache::new(2, 7, DirectoryInsights::default()));
+        assert!(store.get(2, 7).is_some());
+        assert!(store.get(1, 5).is_none());
+        assert_eq!(store.entries.len(), 1);
+    }
 }

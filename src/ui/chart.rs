@@ -1125,13 +1125,9 @@ pub fn render_chart(
     let paint_layout = layout.clone();
     let marked = view.marked_nodes.clone();
     let paint_marked = marked.clone();
-    let hovered_header = match (view.view_mode, view.hover_pos, layout.as_ref()) {
-        (ViewMode::Treemap, Some((x, y)), Some(ChartLayout::Treemap(l))) => {
-            l.header_hit_test(x, y).map(|rect| rect.node_id)
-        }
-        _ => None,
-    };
-    let paint_hovered_header = hovered_header.or(detail_hovered).or(basket_hovered);
+    // Hovered nodes are highlighted uniformly, so there is no separate header
+    // hover state to recompute from the cursor position.
+    let paint_hovered_header: Option<NodeId> = None;
     let anim = if view.view_mode == ViewMode::Sunburst {
         view.sunburst_anim.as_ref().map(|a| {
             let raw = (a.start.elapsed().as_secs_f32() / SUNBURST_ANIM_DURATION.as_secs_f32())
@@ -1290,13 +1286,13 @@ pub fn render_chart(
         .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _window, cx| {
             let hit = node_at(view, event.position);
             let new_pos = hit.map(|_| local_point(view, event.position));
-            if view.hovered != hit
-                || view.hover_pos != new_pos
-                || view.detail_hovered.is_some()
-                || view.basket_hovered.is_some()
-            {
-                view.hovered = hit;
-                view.hover_pos = new_pos;
+            let hover_changed = view.hovered != hit;
+            let had_extra_hover = view.detail_hovered.is_some() || view.basket_hovered.is_some();
+            view.hovered = hit;
+            // Cursor movement inside the same node updates the stored position
+            // silently; only crossing into another node triggers a re-render.
+            view.hover_pos = new_pos;
+            if hover_changed || had_extra_hover {
                 view.detail_hovered = None;
                 view.basket_hovered = None;
                 cx.notify();

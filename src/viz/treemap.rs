@@ -208,6 +208,7 @@ impl TreemapLayout {
     }
 
     /// Depth-first match for a directory header strip under the point.
+    #[allow(dead_code)]
     pub fn header_hit_test(&self, x: f32, y: f32) -> Option<&TreemapRect> {
         self.rects.iter().rev().find(|r| {
             let header = r.header_height();
