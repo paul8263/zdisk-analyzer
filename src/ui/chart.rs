@@ -14,7 +14,7 @@ use crate::app::AppView;
 use crate::scan::tree::NodeId;
 use crate::ui::icons;
 use crate::ui::{
-    TOOLBAR_H, accent, accent_hover, bg_chart, bg_panel, border, danger, text_muted, text_primary,
+    TOOLBAR_H, accent, accent_hover, bg_chart, bg_panel, danger, text_muted, text_primary,
     text_secondary,
 };
 use crate::util::format::{format_bytes, format_percent};
@@ -604,12 +604,12 @@ pub fn render_chart(
                 .map(|c| if c.is_ascii() { ascii } else { wide })
                 .sum()
         };
-        let est_w = (text_w(&name_line, 8.5, 14.0)
-            .max(text_w(&size_line, 7.0, 12.0))
+        let est_w = (text_w(&name_line, 10.0, 14.0)
+            .max(text_w(&size_line, 8.0, 14.0))
             .max(text_w(&path_line, 7.0, 12.0))
-            + 28.0)
-            .clamp(190.0, 420.0);
-        let est_h = 78.0;
+            + 32.0)
+            .clamp(220.0, 460.0);
+        let est_h = 100.0;
         let offset = 14.0;
         let (mx, my) = view.hover_pos.unwrap_or((12.0, 12.0));
 
@@ -631,20 +631,20 @@ pub fn render_chart(
                 .left(px(left))
                 .top(px(top))
                 .w(px(est_w))
-                .px_3()
-                .py_2()
-                .rounded_md()
-                .bg(rgba(0x0c0f14f2))
+                .px_4()
+                .py_3()
+                .rounded_lg()
+                .bg(rgba(0x090c11f7))
                 .border_1()
-                .border_color(border())
+                .border_color(accent().opacity(0.45))
                 .flex()
                 .flex_col()
-                .gap_1()
+                .gap_2()
                 .child(
                     div()
-                        .text_sm()
-                        .line_height(px(18.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_base()
+                        .line_height(px(22.0))
+                        .font_weight(FontWeight::BOLD)
                         .text_color(text_primary())
                         .whitespace_nowrap()
                         .truncate()
@@ -652,9 +652,10 @@ pub fn render_chart(
                 )
                 .child(
                     div()
-                        .text_xs()
-                        .line_height(px(16.0))
-                        .text_color(text_secondary())
+                        .text_sm()
+                        .line_height(px(20.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(text_primary())
                         .whitespace_nowrap()
                         .truncate()
                         .child(size_line),
@@ -662,8 +663,8 @@ pub fn render_chart(
                 .child(
                     div()
                         .text_xs()
-                        .line_height(px(16.0))
-                        .text_color(text_muted())
+                        .line_height(px(18.0))
+                        .text_color(text_secondary())
                         .whitespace_nowrap()
                         .truncate()
                         .child(path_line),
