@@ -647,6 +647,8 @@ pub fn render_chart(
 ) -> AnyElement {
     let layout = view.chart_state.borrow().layout.clone();
     let hovered = view.hovered;
+    let detail_hovered = view.detail_hovered;
+    let highlight = hovered.or(detail_hovered);
     let selected = view.selected;
     let paint_layout = layout.clone();
     let marked = view.marked_nodes.clone();
@@ -657,6 +659,7 @@ pub fn render_chart(
         }
         _ => None,
     };
+    let paint_hovered_header = hovered_header.or(detail_hovered);
     let anim = if view.view_mode == ViewMode::Sunburst {
         view.sunburst_anim.as_ref().map(|a| {
             let raw = (a.start.elapsed().as_secs_f32() / SUNBURST_ANIM_DURATION.as_secs_f32())
@@ -701,9 +704,9 @@ pub fn render_chart(
                         to,
                         *anchor,
                         bounds.origin,
-                        hovered,
+                        highlight,
                         selected,
-                        hovered_header,
+                        paint_hovered_header,
                         Some(&paint_marked),
                         *eased,
                         *direction,
@@ -713,9 +716,9 @@ pub fn render_chart(
                     paint_treemap(
                         l,
                         bounds.origin,
-                        hovered,
+                        highlight,
                         selected,
-                        hovered_header,
+                        paint_hovered_header,
                         Some(&paint_marked),
                         window,
                     );
@@ -727,7 +730,7 @@ pub fn render_chart(
                         from,
                         to,
                         bounds.origin,
-                        hovered,
+                        highlight,
                         selected,
                         Some(&paint_marked),
                         *eased,
@@ -738,7 +741,7 @@ pub fn render_chart(
                     paint_sunburst(
                         l,
                         bounds.origin,
-                        hovered,
+                        highlight,
                         selected,
                         Some(&paint_marked),
                         window,
@@ -759,16 +762,18 @@ pub fn render_chart(
         .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _window, cx| {
             let hit = node_at(view, event.position);
             let new_pos = hit.map(|_| local_point(view, event.position));
-            if view.hovered != hit || view.hover_pos != new_pos {
+            if view.hovered != hit || view.hover_pos != new_pos || view.detail_hovered.is_some() {
                 view.hovered = hit;
                 view.hover_pos = new_pos;
+                view.detail_hovered = None;
                 cx.notify();
             }
         }))
         .on_mouse_exit(cx.listener(|view, _event: &MouseExitEvent, _window, cx| {
-            if view.hovered.is_some() || view.hover_pos.is_some() {
+            if view.hovered.is_some() || view.hover_pos.is_some() || view.detail_hovered.is_some() {
                 view.hovered = None;
                 view.hover_pos = None;
+                view.detail_hovered = None;
                 cx.notify();
             }
         }))

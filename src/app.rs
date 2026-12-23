@@ -67,6 +67,8 @@ pub struct AppView {
     pub tree_revision: u64,
     pub focus: NodeId,
     pub hovered: Option<NodeId>,
+    /// Node highlighted from the details panel (no chart tooltip).
+    pub detail_hovered: Option<NodeId>,
     /// Cursor position in chart-local coordinates while hovering a tile.
     pub hover_pos: Option<(f32, f32)>,
     pub selected: Option<NodeId>,
@@ -114,6 +116,7 @@ impl AppView {
             tree_revision: 0,
             focus: 0,
             hovered: None,
+            detail_hovered: None,
             hover_pos: None,
             selected: None,
             view_mode: ViewMode::Sunburst,
@@ -223,6 +226,7 @@ impl AppView {
         }
         self.last_scan_path = Some(path.clone());
         self.hovered = None;
+        self.detail_hovered = None;
         self.hover_pos = None;
         self.selected = None;
         self.confirm_delete_all = false;
@@ -345,6 +349,7 @@ impl AppView {
                 self.tree_revision += 1;
                 self.focus = 0;
                 self.hovered = None;
+                self.detail_hovered = None;
                 self.hover_pos = None;
                 self.selected = None;
                 self.scan_cancel = None;
@@ -389,6 +394,7 @@ impl AppView {
         if self.sunburst_rings != rings {
             self.sunburst_rings = rings;
             self.hovered = None;
+            self.detail_hovered = None;
             self.hover_pos = None;
             cx.notify();
         }
@@ -430,6 +436,7 @@ impl AppView {
             self.focus = node_id;
             self.selected = Some(node_id);
             self.hovered = None;
+            self.detail_hovered = None;
             cx.notify();
         }
     }
@@ -445,17 +452,38 @@ impl AppView {
             self.focus = parent;
             self.selected = Some(parent);
             self.hovered = None;
+            self.detail_hovered = None;
             cx.notify();
         }
     }
 
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.detail_hovered = None;
         if self.selected.take().is_some() {
             cx.notify();
         }
     }
 
+    pub fn set_detail_hover(&mut self, node_id: Option<NodeId>, cx: &mut Context<Self>) {
+        if self.detail_hovered != node_id {
+            self.detail_hovered = node_id;
+            if node_id.is_some() {
+                self.hovered = None;
+                self.hover_pos = None;
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn clear_detail_hover_if(&mut self, node_id: NodeId, cx: &mut Context<Self>) {
+        if self.detail_hovered == Some(node_id) {
+            self.detail_hovered = None;
+            cx.notify();
+        }
+    }
+
     pub fn handle_chart_click(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.detail_hovered = None;
         if self.confirm_delete_all {
             return;
         }
@@ -506,10 +534,12 @@ impl AppView {
             let path = tree.path_of(node_id);
             platform::reveal_in_explorer(&path, false);
             self.selected = Some(node_id);
+            self.detail_hovered = None;
             cx.notify();
             return;
         }
         self.selected = Some(node_id);
+        self.detail_hovered = None;
         if is_dir {
             self.focus = node_id;
             self.hovered = None;
@@ -814,6 +844,7 @@ impl AppView {
         self.focus = parent;
         self.selected = Some(node_id);
         self.hovered = None;
+        self.detail_hovered = None;
         cx.notify();
     }
 
@@ -952,6 +983,12 @@ impl AppView {
         {
             self.hovered = None;
             self.hover_pos = None;
+        }
+        if self
+            .detail_hovered
+            .is_some_and(|h| !tree.is_ancestor(tree.root, h))
+        {
+            self.detail_hovered = None;
         }
         self.tree_revision += 1;
         *self.chart_state.borrow_mut() = ChartState::default();

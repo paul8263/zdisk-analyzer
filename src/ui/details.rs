@@ -309,6 +309,13 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                     .rounded_md()
                     .cursor_pointer()
                     .hover(|s| s.bg(bg_hover()))
+                    .on_hover(cx.listener(move |view, hovered: &bool, _window, cx| {
+                        if *hovered {
+                            view.set_detail_hover(Some(largest_id), cx);
+                        } else {
+                            view.clear_detail_hover_if(largest_id, cx);
+                        }
+                    }))
                     .on_click(cx.listener(move |view, _, _, cx| view.click_node(largest_id, 1, cx)))
                     .child(
                         div()
@@ -387,6 +394,13 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .rounded_md()
                 .cursor_pointer()
                 .hover(|s| s.bg(bg_hover()))
+                .on_hover(cx.listener(move |view, hovered: &bool, _window, cx| {
+                    if *hovered {
+                        view.set_detail_hover(Some(child_id), cx);
+                    } else {
+                        view.clear_detail_hover_if(child_id, cx);
+                    }
+                }))
                 .on_click(cx.listener(move |view, _, _, cx| view.click_node(child_id, 1, cx)))
                 .child(
                     div()
@@ -540,6 +554,13 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                     .rounded_md()
                     .cursor_pointer()
                     .hover(|s| s.bg(bg_hover()))
+                    .on_hover(cx.listener(move |view, hovered: &bool, _window, cx| {
+                        if *hovered {
+                            view.set_detail_hover(Some(file_id), cx);
+                        } else {
+                            view.clear_detail_hover_if(file_id, cx);
+                        }
+                    }))
                     .on_click(cx.listener(move |view, _, _, cx| view.click_node(file_id, 1, cx)))
                     .child(
                         div()
