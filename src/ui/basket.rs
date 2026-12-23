@@ -1,25 +1,136 @@
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, MouseButton, MouseDownEvent, div, px, svg,
+    AnyElement, Context, Div, FontWeight, IntoElement, MouseButton, MouseDownEvent, Rgba, Stateful,
+    div, px, svg,
 };
 
-use crate::app::AppView;
+use crate::app::{AppView, BasketFilter, BasketSort};
 use crate::scan::basket::MarkState;
 use crate::ui::icons;
 use crate::ui::{
-    BASKET_DOCK_H, accent, bg_hover, bg_panel, border, button_base, danger, danger_button,
-    text_muted, text_primary, text_secondary, warning,
+    BASKET_DOCK_H, accent, bg_hover, bg_panel, bg_panel_alt, border, button_base, danger,
+    danger_button, text_muted, text_primary, text_secondary, toggle_button, warning,
 };
 use crate::util::format::format_bytes;
+
+fn action_link(id: impl Into<gpui::ElementId>, label: &'static str, color: Rgba) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .text_xs()
+        .text_color(color)
+        .flex_none()
+        .cursor_pointer()
+        .hover(|s| s.bg(bg_hover()))
+        .child(label)
+}
+
+fn basket_search_box(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+    let focused = view.basket_search_focus;
+    let has_query = !view.basket_query.is_empty();
+    let text = if has_query {
+        if focused {
+            format!("{}|", view.basket_query)
+        } else {
+            view.basket_query.clone()
+        }
+    } else if focused {
+        "|".to_string()
+    } else {
+        "搜索文件名或路径".to_string()
+    };
+    let color = if has_query || focused {
+        text_primary()
+    } else {
+        text_muted()
+    };
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .flex_none()
+        .child(
+            div()
+                .id("basket-search")
+                .flex()
+                .flex_row()
+                .items_center()
+                .w(px(220.0))
+                .h(px(28.0))
+                .px_2()
+                .rounded_md()
+                .border_1()
+                .border_color(if focused { accent() } else { border() })
+                .bg(bg_panel_alt())
+                .cursor_pointer()
+                .on_click(cx.listener(|view, _, _, cx| view.set_basket_search_focus(true, cx)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(color)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(text),
+                ),
+        )
+        .when(has_query, |el| {
+            el.child(
+                action_link("basket-search-clear", "清除", text_secondary())
+                    .on_click(cx.listener(|view, _, _, cx| view.clear_basket_query(cx))),
+            )
+        })
+        .into_any_element()
+}
 
 pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let items = view.basket.items();
     let count = items.len();
     let total = view.basket.total_size();
+    let reclaimable = view.basket.reclaimable_size();
+    let failed_count = view.basket.failed_count();
+    let missing_count = view.basket.missing_count();
     let deleting = view.deleting;
 
     if !view.basket_open {
-        return render_dock_bar(view, cx, count, total);
+        return render_dock_bar(view, cx);
+    }
+
+    let query = view.basket_query.trim().to_lowercase();
+    let mut visible: Vec<(&crate::scan::basket::MarkedItem, usize)> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| match view.basket_filter {
+            BasketFilter::All => true,
+            BasketFilter::Failed => matches!(item.state, MarkState::Failed(_)),
+            BasketFilter::Missing => matches!(item.state, MarkState::Missing),
+            BasketFilter::Ready => matches!(item.state, MarkState::Ready),
+        })
+        .filter(|(_, item)| {
+            query.is_empty()
+                || item.name.to_lowercase().contains(&query)
+                || item.path.to_string_lossy().to_lowercase().contains(&query)
+        })
+        .map(|(index, item)| (item, index))
+        .collect();
+    match view.basket_sort {
+        BasketSort::Default => visible.sort_by_key(|(_, index)| *index),
+        BasketSort::SizeDesc => {
+            visible.sort_by(|a, b| b.0.size.cmp(&a.0.size).then_with(|| a.1.cmp(&b.1)))
+        }
+        BasketSort::SizeAsc => {
+            visible.sort_by(|a, b| a.0.size.cmp(&b.0.size).then_with(|| a.1.cmp(&b.1)))
+        }
+        BasketSort::Name => visible.sort_by(|a, b| {
+            a.0.name
+                .to_lowercase()
+                .cmp(&b.0.name.to_lowercase())
+                .then_with(|| a.1.cmp(&b.1))
+        }),
     }
 
     let resize_handle = div()
@@ -45,7 +156,7 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .flex()
         .flex_row()
         .items_center()
-        .gap_3()
+        .gap_2()
         .flex_none()
         .cursor_pointer()
         .on_click(cx.listener(|view, _, _, cx| view.set_basket_open(false, cx)))
@@ -70,8 +181,32 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .text_color(text_secondary())
                 .flex_none()
                 .whitespace_nowrap()
-                .child(format!("{count} 项 · {}", format_bytes(total))),
+                .child(format!(
+                    "{count} 项 · 总大小 {} · 预计释放 {}",
+                    format_bytes(total),
+                    format_bytes(reclaimable)
+                )),
         )
+        .when(failed_count > 0, |el| {
+            el.child(
+                div()
+                    .text_xs()
+                    .text_color(danger())
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .child(format!("{failed_count} 项失败")),
+            )
+        })
+        .when(missing_count > 0, |el| {
+            el.child(
+                div()
+                    .text_xs()
+                    .text_color(warning())
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .child(format!("{missing_count} 项不可用")),
+            )
+        })
         .when(deleting, |el| {
             el.child(
                 div()
@@ -80,8 +215,14 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                     .flex_none()
                     .whitespace_nowrap()
                     .child(format!(
-                        "正在删除 {}/{}…",
-                        view.delete_done, view.delete_total
+                        "{} {}/{}…",
+                        if view.delete_retry_mode {
+                            "正在重试"
+                        } else {
+                            "正在删除"
+                        },
+                        view.delete_done,
+                        view.delete_total
                     )),
             )
         });
@@ -140,6 +281,87 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .child(div().text_xs().text_color(text_secondary()).child("▼")),
         );
 
+    let sort_controls = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .child(div().text_xs().text_color(text_muted()).child("排序"))
+        .children(
+            [
+                (BasketSort::Default, "默认"),
+                (BasketSort::SizeDesc, "大小↓"),
+                (BasketSort::SizeAsc, "大小↑"),
+                (BasketSort::Name, "名称"),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (sort, label))| {
+                toggle_button(("basket-sort", index), label, view.basket_sort == sort)
+                    .on_click(cx.listener(move |view, _, _, cx| view.set_basket_sort(sort, cx)))
+            }),
+        );
+
+    let filter_controls = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .child(div().text_xs().text_color(text_muted()).child("筛选"))
+        .children(
+            [
+                (BasketFilter::All, "全部"),
+                (BasketFilter::Failed, "失败"),
+                (BasketFilter::Missing, "缺失"),
+                (BasketFilter::Ready, "正常"),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (filter, label))| {
+                toggle_button(
+                    ("basket-filter", index),
+                    label,
+                    view.basket_filter == filter,
+                )
+                .on_click(cx.listener(move |view, _, _, cx| view.set_basket_filter(filter, cx)))
+            }),
+        );
+
+    let toolbar = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_4()
+        .h(px(42.0))
+        .flex_none()
+        .border_b_1()
+        .border_color(border())
+        .child(basket_search_box(view, cx))
+        .child(
+            div()
+                .text_xs()
+                .text_color(text_secondary())
+                .flex_none()
+                .whitespace_nowrap()
+                .child(format!("显示 {} / {} 项", visible.len(), count)),
+        )
+        .child(div().flex_1())
+        .child(sort_controls)
+        .child(filter_controls)
+        .when(failed_count > 0, |el| {
+            el.child(
+                button_base(
+                    "basket-retry-failed",
+                    format!("重试失败项 ({failed_count})"),
+                    !deleting,
+                )
+                .when(!deleting, |el| {
+                    el.on_click(cx.listener(|view, _, _, cx| view.retry_failed_basket_items(cx)))
+                }),
+            )
+        });
+
     let mut list = div()
         .id("basket-list")
         .flex()
@@ -159,14 +381,29 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .text_color(text_muted())
                 .child("在图中选中文件或目录后按 Space 或点击「标记待删除」"),
         );
+    } else if visible.is_empty() {
+        list = list.child(
+            div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(text_muted())
+                .child("没有匹配的待删除项"),
+        );
     } else {
-        for (index, item) in items.iter().enumerate() {
+        for (item, index) in visible {
             let status = match &item.state {
                 MarkState::Ready => None,
-                MarkState::Missing => Some((false, "不在当前扫描中".to_string())),
-                MarkState::Failed(message) => Some((true, format!("失败：{message}"))),
+                MarkState::Missing => Some((warning(), "不在当前扫描中".to_string())),
+                MarkState::Failed(message) => Some((danger(), format!("失败：{message}"))),
+                MarkState::Deleting => Some((accent(), "正在删除…".to_string())),
             };
             let highlighted = view.basket_highlight.as_deref() == Some(item.key.as_str());
+            let key = item.key.clone();
+            let row_deleting = matches!(item.state, MarkState::Deleting);
+            let is_failed = matches!(item.state, MarkState::Failed(_));
 
             let locate = div()
                 .flex()
@@ -205,6 +442,7 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                         .child(item.path.display().to_string()),
                 );
 
+            let locate_key = key.clone();
             let mut main = div()
                 .id(("basket-locate", index))
                 .flex()
@@ -219,7 +457,7 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .when(highlighted, |el| el.bg(accent().opacity(0.16)))
                 .when(!deleting, |el| {
                     el.cursor_pointer().hover(|s| s.bg(bg_hover())).on_click(
-                        cx.listener(move |view, _, _, cx| view.locate_basket_item(index, cx)),
+                        cx.listener(move |view, _, _, cx| view.locate_basket_key(&locate_key, cx)),
                     )
                 })
                 .child(
@@ -231,15 +469,15 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 )
                 .child(locate);
 
-            if let Some((is_failed, text)) = status {
+            if let Some((color, text)) = status {
                 main = main.child(
                     div()
                         .text_xs()
-                        .text_color(if is_failed { danger() } else { warning() })
+                        .text_color(color)
                         .flex_none()
                         .whitespace_nowrap()
                         .truncate()
-                        .max_w(px(180.0))
+                        .max_w(px(220.0))
                         .child(text),
                 );
             }
@@ -254,6 +492,9 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
             );
 
             let hover_node = item.node_id;
+            let remove_key = key.clone();
+            let retry_key = key.clone();
+            let can_remove = !deleting && !row_deleting;
             let row = div()
                 .id(("basket-row", index))
                 .flex()
@@ -273,12 +514,24 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                     }
                 }))
                 .child(main)
+                .when(is_failed, |el| {
+                    el.child(
+                        button_base(("basket-retry", index), "重试", !deleting).when(
+                            !deleting,
+                            |el| {
+                                el.on_click(cx.listener(move |view, _, _, cx| {
+                                    view.retry_basket_item(retry_key.clone(), cx)
+                                }))
+                            },
+                        ),
+                    )
+                })
                 .child(
-                    button_base(("basket-remove", index), "移除", !deleting).when(
-                        !deleting,
+                    button_base(("basket-remove", index), "移除", can_remove).when(
+                        can_remove,
                         |el| {
                             el.on_click(
-                                cx.listener(move |view, _, _, cx| view.unmark_index(index, cx)),
+                                cx.listener(move |view, _, _, cx| view.unmark_key(&remove_key, cx)),
                             )
                         },
                     ),
@@ -298,16 +551,16 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .border_color(border())
         .child(resize_handle)
         .child(header)
+        .child(toolbar)
         .child(list)
         .into_any_element()
 }
 
-fn render_dock_bar(
-    view: &AppView,
-    cx: &mut Context<AppView>,
-    count: usize,
-    total: u64,
-) -> AnyElement {
+fn render_dock_bar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+    let count = view.basket.len();
+    let total = view.basket.total_size();
+    let failed_count = view.basket.failed_count();
+    let missing_count = view.basket.missing_count();
     div()
         .id("basket-dock")
         .h(px(BASKET_DOCK_H))
@@ -352,6 +605,24 @@ fn render_dock_bar(
                         .whitespace_nowrap()
                         .child(format!("{count} 项 · {}", format_bytes(total))),
                 )
+                .when(failed_count > 0, |el| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .text_color(danger())
+                            .whitespace_nowrap()
+                            .child(format!("{failed_count} 项失败")),
+                    )
+                })
+                .when(missing_count > 0, |el| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .text_color(warning())
+                            .whitespace_nowrap()
+                            .child(format!("{missing_count} 项不可用")),
+                    )
+                })
                 .when(view.deleting, |el| {
                     el.child(
                         div()
@@ -359,8 +630,14 @@ fn render_dock_bar(
                             .text_color(warning())
                             .whitespace_nowrap()
                             .child(format!(
-                                "正在删除 {}/{}…",
-                                view.delete_done, view.delete_total
+                                "{} {}/{}…",
+                                if view.delete_retry_mode {
+                                    "正在重试"
+                                } else {
+                                    "正在删除"
+                                },
+                                view.delete_done,
+                                view.delete_total
                             )),
                     )
                 }),

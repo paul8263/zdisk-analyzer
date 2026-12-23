@@ -413,8 +413,24 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     body = body.child(stats);
 
     if node.is_dir() && !node.children.is_empty() {
-        body = body
-            .child(div().h(px(1.0)).w_full().bg(border()).flex_none())
+        let mark_children_action = if marked_here || marked_parent.is_some() {
+            Some(("已包含在待删除目录中".to_string(), false))
+        } else if node
+            .children
+            .iter()
+            .all(|id| view.marked_nodes.contains(id))
+        {
+            Some(("子项已全部标记".to_string(), false))
+        } else {
+            Some((format!("全部标记 ({})", node.children.len()), true))
+        };
+        let mut children_header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .flex_none()
             .child(
                 div()
                     .text_xs()
@@ -423,6 +439,26 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                     .flex_none()
                     .child("主要子项"),
             );
+        if let Some((label, enabled)) = mark_children_action {
+            children_header = children_header.child(
+                div()
+                    .id("mark-children-all")
+                    .text_xs()
+                    .text_color(if enabled { accent() } else { text_muted() })
+                    .flex_none()
+                    .when(enabled, |el| {
+                        el.cursor_pointer()
+                            .hover(|s| s.text_color(accent_hover()))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.request_mark_children(node_id, cx)
+                            }))
+                    })
+                    .child(label),
+            );
+        }
+        body = body
+            .child(div().h(px(1.0)).w_full().bg(border()).flex_none())
+            .child(children_header);
         let mut list = div().flex().flex_col().gap_2().flex_none();
         for &child_id in node.children.iter().take(10) {
             let child = tree.node(child_id);

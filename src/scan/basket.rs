@@ -9,6 +9,8 @@ pub enum MarkState {
     Missing,
     /// The last delete attempt failed.
     Failed(String),
+    /// A delete or retry operation is currently running for this item.
+    Deleting,
 }
 
 #[derive(Clone, Debug)]
@@ -69,6 +71,29 @@ impl DeleteBasket {
         self.items.iter().map(|item| item.size).sum()
     }
 
+    /// Size of items that are currently ready to be deleted.
+    pub fn reclaimable_size(&self) -> u64 {
+        self.items
+            .iter()
+            .filter(|item| matches!(item.state, MarkState::Ready))
+            .map(|item| item.size)
+            .sum()
+    }
+
+    pub fn failed_count(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|item| matches!(item.state, MarkState::Failed(_)))
+            .count()
+    }
+
+    pub fn missing_count(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|item| matches!(item.state, MarkState::Missing))
+            .count()
+    }
+
     pub fn find_key(&self, key: &str) -> Option<&MarkedItem> {
         self.items.iter().find(|item| item.key == key)
     }
@@ -104,6 +129,7 @@ impl DeleteBasket {
         Some(self.items.remove(pos))
     }
 
+    #[allow(dead_code)]
     pub fn remove_index(&mut self, index: usize) -> Option<MarkedItem> {
         if index < self.items.len() {
             Some(self.items.remove(index))
@@ -126,6 +152,20 @@ impl DeleteBasket {
         if let Some(item) = self.items.iter_mut().find(|item| item.key == key) {
             item.state = MarkState::Failed(message);
         }
+    }
+
+    pub fn set_deleting(&mut self, key: &str) {
+        if let Some(item) = self.items.iter_mut().find(|item| item.key == key) {
+            item.state = MarkState::Deleting;
+        }
+    }
+
+    pub fn failed_keys(&self) -> Vec<String> {
+        self.items
+            .iter()
+            .filter(|item| matches!(item.state, MarkState::Failed(_)))
+            .map(|item| item.key.clone())
+            .collect()
     }
 
     pub fn update_node(&mut self, key: &str, node_id: NodeId, size: u64) {

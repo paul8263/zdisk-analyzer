@@ -86,6 +86,22 @@ pub struct Toast {
     pub is_error: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BasketSort {
+    Default,
+    SizeDesc,
+    SizeAsc,
+    Name,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BasketFilter {
+    All,
+    Failed,
+    Missing,
+    Ready,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct BasketResize {
     start_y: f32,
@@ -132,13 +148,19 @@ pub struct AppView {
     pub basket_open: bool,
     pub basket_height: f32,
     pub basket_highlight: Option<String>,
+    pub basket_query: String,
+    pub basket_search_focus: bool,
+    pub basket_sort: BasketSort,
+    pub basket_filter: BasketFilter,
     basket_resize: Option<BasketResize>,
     pub marked_nodes: Rc<HashSet<NodeId>>,
     pub confirm_delete_all: bool,
+    pub confirm_mark_children: Option<NodeId>,
     pub show_about: bool,
     pub context_menu: Option<ChartContextMenu>,
     pub relaunching: bool,
     pub deleting: bool,
+    pub delete_retry_mode: bool,
     pub delete_done: usize,
     pub delete_total: usize,
     pub delete_success: usize,
@@ -205,13 +227,19 @@ impl AppView {
             basket_open: false,
             basket_height: BASKET_H,
             basket_highlight: None,
+            basket_query: String::new(),
+            basket_search_focus: false,
+            basket_sort: BasketSort::Default,
+            basket_filter: BasketFilter::All,
             basket_resize: None,
             marked_nodes: Rc::new(HashSet::new()),
             confirm_delete_all: false,
+            confirm_mark_children: None,
             show_about: false,
             context_menu: None,
             relaunching: false,
             deleting: false,
+            delete_retry_mode: false,
             delete_done: 0,
             delete_total: 0,
             delete_success: 0,
@@ -1153,7 +1181,7 @@ impl AppView {
         self.detail_hovered = None;
         self.basket_hovered = None;
         self.context_menu = None;
-        if self.confirm_delete_all || self.show_about {
+        if self.confirm_delete_all || self.confirm_mark_children.is_some() || self.show_about {
             return;
         }
         if chart::in_sunburst_center(self, event.position) {
@@ -1337,9 +1365,45 @@ impl AppView {
             self.hover_pos = None;
             if !open {
                 self.basket_resize = None;
+                self.basket_search_focus = false;
             }
             cx.notify();
         }
+    }
+
+    pub fn set_basket_search_focus(&mut self, focused: bool, cx: &mut Context<Self>) {
+        if self.basket_search_focus != focused {
+            self.basket_search_focus = focused;
+            cx.notify();
+        }
+    }
+
+    pub fn clear_basket_query(&mut self, cx: &mut Context<Self>) {
+        if !self.basket_query.is_empty() {
+            self.basket_query.clear();
+            cx.notify();
+        }
+    }
+
+    pub fn set_basket_sort(&mut self, sort: BasketSort, cx: &mut Context<Self>) {
+        if self.basket_sort != sort {
+            self.basket_sort = sort;
+            cx.notify();
+        }
+    }
+
+    pub fn set_basket_filter(&mut self, filter: BasketFilter, cx: &mut Context<Self>) {
+        if self.basket_filter != filter {
+            self.basket_filter = filter;
+            cx.notify();
+        }
+    }
+
+    fn reset_basket_controls(&mut self) {
+        self.basket_query.clear();
+        self.basket_search_focus = false;
+        self.basket_sort = BasketSort::Default;
+        self.basket_filter = BasketFilter::All;
     }
 
     /// Height currently reserved below the chart for the basket.
@@ -1545,12 +1609,14 @@ impl AppView {
             }
             if self.basket.is_empty() {
                 self.basket_open = false;
+                self.reset_basket_controls();
             }
             self.show_toast(format!("已取消标记：{}", item.name), false, cx);
         }
         cx.notify();
     }
 
+    #[allow(dead_code)]
     pub fn unmark_index(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.deleting {
             return;
@@ -1564,6 +1630,7 @@ impl AppView {
             }
             if self.basket.is_empty() {
                 self.basket_open = false;
+                self.reset_basket_controls();
             }
             cx.notify();
         }
@@ -1577,20 +1644,30 @@ impl AppView {
         Rc::make_mut(&mut self.marked_nodes).clear();
         self.basket_hovered = None;
         self.basket_open = false;
+        self.reset_basket_controls();
         cx.notify();
     }
 
+    #[allow(dead_code)]
     pub fn locate_basket_item(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(key) = self.basket.items().get(index).map(|item| item.key.clone()) else {
+            return;
+        };
+        self.locate_basket_key(&key, cx);
+    }
+
+    pub fn locate_basket_key(&mut self, key: &str, cx: &mut Context<Self>) {
         if self.deleting {
             return;
         }
         let Some(tree) = self.tree.clone() else {
             return;
         };
-        let Some(item) = self.basket.items().get(index) else {
+        let Some(item) = self.basket.find_key(key).cloned() else {
             return;
         };
-        let key = item.key.clone();
+        self.basket_search_focus = false;
+        let item_key = item.key.clone();
         let path = item.path.clone();
         let mut node_id = item
             .node_id
@@ -1599,7 +1676,7 @@ impl AppView {
             node_id = tree.find_by_path(&path);
             if let Some(id) = node_id {
                 let size = tree.node(id).size;
-                self.basket.update_node(&key, id, size);
+                self.basket.update_node(&item_key, id, size);
                 self.rebuild_marked_nodes();
             }
         }
@@ -1625,8 +1702,6 @@ impl AppView {
                 self.last_selected = None;
             }
             None => {
-                // The scan root itself is never painted in the chart; show the
-                // root directory without selecting it.
                 self.focus = tree.root;
                 self.record_focus(tree.root);
                 self.clear_selection_for_focus_change();
@@ -1636,7 +1711,11 @@ impl AppView {
     }
 
     pub fn handle_chart_right_click(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
-        if self.confirm_delete_all || self.show_about || self.deleting {
+        if self.confirm_delete_all
+            || self.confirm_mark_children.is_some()
+            || self.show_about
+            || self.deleting
+        {
             return;
         }
         match chart::node_at(self, event.position) {
@@ -1723,6 +1802,121 @@ impl AppView {
         cx.notify();
     }
 
+    pub fn context_mark_children(&mut self, node_id: NodeId, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        self.request_mark_children(node_id, cx);
+    }
+
+    pub fn request_mark_children(&mut self, parent_id: NodeId, cx: &mut Context<Self>) {
+        if self.deleting || self.confirm_delete_all {
+            return;
+        }
+        let Some(tree) = self.tree.clone() else {
+            return;
+        };
+        let Some(parent) = tree.nodes.get(parent_id as usize) else {
+            return;
+        };
+        if !parent.is_dir() || parent.children.is_empty() {
+            return;
+        }
+        if self.marked_nodes.contains(&parent_id) || self.marked_parent(parent_id).is_some() {
+            self.show_toast("该目录已包含在待删除列表中", false, cx);
+            return;
+        }
+        let mut count = 0u64;
+        let mut total = 0u64;
+        for &child_id in &parent.children {
+            if self.marked_nodes.contains(&child_id) {
+                continue;
+            }
+            count += 1;
+            total += tree.node(child_id).size;
+        }
+        if count == 0 {
+            self.show_toast("子项已全部标记", false, cx);
+            return;
+        }
+        if count > 100 || total > 10 * 1024 * 1024 * 1024 {
+            self.confirm_mark_children = Some(parent_id);
+            self.context_menu = None;
+            cx.notify();
+        } else {
+            self.mark_children_now(parent_id, cx);
+        }
+    }
+
+    pub fn cancel_mark_children(&mut self, cx: &mut Context<Self>) {
+        if self.confirm_mark_children.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn execute_mark_children(&mut self, cx: &mut Context<Self>) {
+        let Some(parent_id) = self.confirm_mark_children.take() else {
+            return;
+        };
+        self.mark_children_now(parent_id, cx);
+    }
+
+    fn mark_children_now(&mut self, parent_id: NodeId, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else {
+            return;
+        };
+        let Some(parent) = tree.nodes.get(parent_id as usize) else {
+            return;
+        };
+        let child_ids = parent.children.clone();
+        let mut added = 0u64;
+        let mut added_bytes = 0u64;
+        for child_id in child_ids {
+            if child_id == tree.root || self.marked_nodes.contains(&child_id) {
+                continue;
+            }
+            let child = tree.node(child_id);
+            let path = tree.path_of(child_id);
+            let key = normalize_key(&path);
+            if self.basket.find_key(&key).is_some() {
+                continue;
+            }
+            let item = MarkedItem {
+                path,
+                key,
+                name: child.name.to_string(),
+                is_dir: child.is_dir(),
+                size: child.size,
+                node_id: Some(child_id),
+                state: MarkState::Ready,
+            };
+            if let MarkResult::Added {
+                removed_descendants,
+            } = self.basket.mark(item)
+            {
+                for removed in removed_descendants {
+                    if let Some(nid) = removed.node_id {
+                        Rc::make_mut(&mut self.marked_nodes).remove(&nid);
+                    }
+                }
+                Rc::make_mut(&mut self.marked_nodes).insert(child_id);
+                added += 1;
+                added_bytes += child.size;
+            }
+        }
+        if added > 0 {
+            self.basket_open = true;
+            self.basket_search_focus = false;
+            self.rebuild_marked_nodes();
+            self.show_toast(
+                format!("已标记 {added} 项子项（{}）", format_bytes(added_bytes)),
+                false,
+                cx,
+            );
+        } else {
+            self.show_toast("子项已全部标记", false, cx);
+        }
+        cx.notify();
+    }
+
     pub fn request_delete_all(&mut self, cx: &mut Context<Self>) {
         if self.deleting || self.basket.is_empty() {
             return;
@@ -1745,19 +1939,68 @@ impl AppView {
             return;
         }
         self.confirm_delete_all = false;
-        self.deleting = true;
-        self.delete_done = 0;
-        self.delete_total = self.basket.len();
-        self.delete_success = 0;
-        self.delete_failure = 0;
-        self.delete_bytes = 0;
-        self.basket.reset_states();
-        let items: Vec<(String, PathBuf)> = self
+        let keys: Vec<String> = self
             .basket
             .items()
             .iter()
-            .map(|item| (item.key.clone(), item.path.clone()))
+            .map(|item| item.key.clone())
             .collect();
+        self.start_basket_delete(keys, false, cx);
+    }
+
+    pub fn retry_basket_item(&mut self, key: String, cx: &mut Context<Self>) {
+        if self.deleting {
+            return;
+        }
+        let Some(item) = self.basket.find_key(&key) else {
+            return;
+        };
+        if !matches!(item.state, MarkState::Failed(_)) {
+            return;
+        }
+        self.start_basket_delete(vec![key], true, cx);
+    }
+
+    pub fn retry_failed_basket_items(&mut self, cx: &mut Context<Self>) {
+        if self.deleting {
+            return;
+        }
+        let keys = self.basket.failed_keys();
+        if keys.is_empty() {
+            return;
+        }
+        self.start_basket_delete(keys, true, cx);
+    }
+
+    fn start_basket_delete(&mut self, keys: Vec<String>, retry: bool, cx: &mut Context<Self>) {
+        let items: Vec<(String, PathBuf)> = keys
+            .iter()
+            .filter_map(|key| {
+                self.basket
+                    .find_key(key)
+                    .map(|item| (key.clone(), item.path.clone()))
+            })
+            .collect();
+        if items.is_empty() {
+            self.deleting = false;
+            self.delete_retry_mode = false;
+            cx.notify();
+            return;
+        }
+        self.deleting = true;
+        self.delete_retry_mode = retry;
+        self.delete_done = 0;
+        self.delete_total = items.len();
+        self.delete_success = 0;
+        self.delete_failure = 0;
+        self.delete_bytes = 0;
+        if retry {
+            for (key, _) in &items {
+                self.basket.set_deleting(key);
+            }
+        } else {
+            self.basket.reset_states();
+        }
         cx.notify();
         let (tx, rx) = flume::unbounded();
         std::thread::spawn(move || {
@@ -1798,6 +2041,7 @@ impl AppView {
                 if self.basket.is_empty() {
                     self.basket_open = false;
                     self.basket_hovered = None;
+                    self.reset_basket_controls();
                 }
             }
             Err(message) => {
@@ -1807,10 +2051,21 @@ impl AppView {
         }
         if self.delete_done >= self.delete_total {
             self.deleting = false;
+            let retry = self.delete_retry_mode;
+            self.delete_retry_mode = false;
             let success = self.delete_success;
             let failure = self.delete_failure;
             let bytes = self.delete_bytes;
-            let message = if failure == 0 {
+            let message = if retry {
+                if failure == 0 {
+                    format!("重试成功：{success} 项（{}）", format_bytes(bytes))
+                } else {
+                    format!(
+                        "重试完成：成功 {success} 项（{}），{failure} 项仍失败",
+                        format_bytes(bytes)
+                    )
+                }
+            } else if failure == 0 {
                 format!("已移入回收站：{success} 项（{}）", format_bytes(bytes))
             } else {
                 format!(
@@ -1931,6 +2186,42 @@ impl AppView {
         if self.context_menu.is_some() {
             if key == "escape" {
                 self.close_context_menu(cx);
+            }
+            return;
+        }
+        if self.confirm_mark_children.is_some() {
+            if key == "escape" {
+                self.cancel_mark_children(cx);
+            }
+            return;
+        }
+        if self.basket_open && self.basket_search_focus {
+            match key {
+                "escape" => {
+                    if self.basket_query.is_empty() {
+                        self.basket_search_focus = false;
+                    } else {
+                        self.basket_query.clear();
+                    }
+                    cx.notify();
+                }
+                "enter" => {
+                    self.basket_search_focus = false;
+                    cx.notify();
+                }
+                "backspace" => {
+                    self.basket_query.pop();
+                    cx.notify();
+                }
+                _ => {
+                    if let Some(text) = &event.keystroke.key_char
+                        && !text.is_empty()
+                        && text.chars().all(|ch| !ch.is_control())
+                    {
+                        self.basket_query.push_str(text);
+                        cx.notify();
+                    }
+                }
             }
             return;
         }
@@ -2145,6 +2436,9 @@ impl Render for AppView {
 
         if self.confirm_delete_all {
             root = root.child(dialog::render_confirm_delete(self, cx));
+        }
+        if self.confirm_mark_children.is_some() {
+            root = root.child(dialog::render_confirm_mark_children(self, cx));
         }
         if self.toast.is_some() {
             root = root.child(dialog::render_toast(self, cx));

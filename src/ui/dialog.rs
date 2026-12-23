@@ -137,6 +137,128 @@ pub fn render_confirm_delete(view: &AppView, cx: &mut Context<AppView>) -> AnyEl
         .into_any_element()
 }
 
+pub fn render_confirm_mark_children(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+    let Some(parent_id) = view.confirm_mark_children else {
+        return div().into_any_element();
+    };
+    let Some(tree) = view.tree.as_ref() else {
+        return div().into_any_element();
+    };
+    let Some(parent) = tree.nodes.get(parent_id as usize) else {
+        return div().into_any_element();
+    };
+    let children: Vec<_> = parent
+        .children
+        .iter()
+        .copied()
+        .filter(|id| !view.marked_nodes.contains(id))
+        .collect();
+    let count = children.len();
+    let total: u64 = children.iter().map(|&id| tree.node(id).size).sum();
+    let mut preview = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .max_h(px(160.0))
+        .overflow_hidden();
+    for &child_id in children.iter().take(5) {
+        let child = tree.node(child_id);
+        preview = preview.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(text_primary())
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(child.name.to_string()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(text_secondary())
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .child(format_bytes(child.size)),
+                ),
+        );
+    }
+    if count > 5 {
+        preview = preview.child(
+            div()
+                .text_xs()
+                .text_color(text_muted())
+                .child(format!("… 还有 {} 项", count - 5)),
+        );
+    }
+
+    div()
+        .absolute()
+        .left(px(0.0))
+        .top(px(0.0))
+        .w_full()
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(overlay())
+        .occlude()
+        .child(
+            div()
+                .w(px(480.0))
+                .p_5()
+                .rounded_lg()
+                .bg(bg_panel())
+                .border_1()
+                .border_color(border())
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(text_primary())
+                        .child("标记目录下的子项？"),
+                )
+                .child(div().text_sm().text_color(text_secondary()).child(format!(
+                    "将标记「{}」下的 {count} 个未标记子项 · 共 {}",
+                    parent.name,
+                    format_bytes(total)
+                )))
+                .child(preview)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(text_muted())
+                        .child("这些子项只会加入待删除列表，不会立即删除。"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            button_base("mark-children-cancel", "取消", true).on_click(
+                                cx.listener(|view, _, _, cx| view.cancel_mark_children(cx)),
+                            ),
+                        )
+                        .child(
+                            danger_button("mark-children-confirm", "全部标记", true).on_click(
+                                cx.listener(|view, _, _, cx| view.execute_mark_children(cx)),
+                            ),
+                        ),
+                ),
+        )
+        .into_any_element()
+}
+
 pub fn render_toast(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let Some(toast) = &view.toast else {
         return div().into_any_element();
@@ -362,6 +484,23 @@ pub fn render_context_menu(
             ),
         );
     if is_dir {
+        let all_children_marked = !node.children.is_empty()
+            && node
+                .children
+                .iter()
+                .all(|id| view.marked_nodes.contains(id));
+        let can_mark_children = !node.children.is_empty()
+            && !marked_here
+            && marked_parent.is_none()
+            && !all_children_marked
+            && !view.deleting;
+        let mark_children_label = if marked_here || marked_parent.is_some() {
+            "已包含在待删除中"
+        } else if all_children_marked {
+            "子项已全部标记"
+        } else {
+            "标记全部子项"
+        };
         items =
             items
                 .child(div().h(px(1.0)).w_full().bg(border()).my_1())
@@ -377,12 +516,25 @@ pub fn render_context_menu(
                             view.context_rescan_directory(node_id, cx)
                         }))
                     }),
+                )
+                .child(
+                    context_item(
+                        "ctx-mark-children",
+                        mark_children_label,
+                        danger(),
+                        can_mark_children,
+                    )
+                    .when(can_mark_children, |el| {
+                        el.on_click(cx.listener(move |view, _, _, cx| {
+                            view.context_mark_children(node_id, cx)
+                        }))
+                    }),
                 );
     }
 
     let viewport = window.viewport_size();
     let menu_w = 220.0;
-    let item_count = if is_dir { 5.0 } else { 4.0 };
+    let item_count = if is_dir { 6.0 } else { 4.0 };
     let menu_h = item_count * 30.0 + 20.0 + if is_dir { 8.0 } else { 0.0 };
     let left = menu
         .x
