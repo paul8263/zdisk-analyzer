@@ -192,7 +192,7 @@ impl SunburstLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan::tree::{NodeKind, RawNode, Tree};
+    use crate::scan::tree::{FileMetadata, NodeKind, RawNode, Tree};
     use std::path::PathBuf;
 
     fn tree_from(children: Vec<RawNode>) -> Tree {
@@ -202,6 +202,7 @@ mod tests {
             size: 0,
             modified: None,
             error_count: 0,
+            metadata: FileMetadata::default(),
             children,
         };
         Tree::from_raw(PathBuf::from(r"C:\data"), "data".to_string(), root)
@@ -242,12 +243,14 @@ mod tests {
             size: 0,
             modified: None,
             error_count: 0,
+            metadata: FileMetadata::default(),
             children: vec![RawNode {
                 name: "dir".into(),
                 kind: NodeKind::Dir,
                 size: 0,
                 modified: None,
                 error_count: 0,
+                metadata: FileMetadata::default(),
                 children: vec![
                     RawNode::file("a.bin", 300, None),
                     RawNode::file("b.bin", 100, None),
@@ -283,18 +286,21 @@ mod tests {
             size: 0,
             modified: None,
             error_count: 0,
+            metadata: FileMetadata::default(),
             children: vec![RawNode {
                 name: "only".into(),
                 kind: NodeKind::Dir,
                 size: 0,
                 modified: None,
                 error_count: 0,
+                metadata: FileMetadata::default(),
                 children: vec![RawNode {
                     name: "nested".into(),
                     kind: NodeKind::Dir,
                     size: 0,
                     modified: None,
                     error_count: 0,
+                    metadata: FileMetadata::default(),
                     children: vec![RawNode::file("leaf.bin", 100, None)],
                 }],
             }],
@@ -350,6 +356,7 @@ mod tests {
                 size: 0,
                 modified: None,
                 error_count: 0,
+                metadata: FileMetadata::default(),
                 children: vec![node],
             };
         }
@@ -369,6 +376,7 @@ mod tests {
                 size: 0,
                 modified: None,
                 error_count: 0,
+                metadata: FileMetadata::default(),
                 children: vec![node],
             };
         }

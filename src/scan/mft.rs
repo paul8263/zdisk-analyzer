@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use super::drives::{drive_letter_of_root, filesystem_of};
-use super::tree::{NodeId, NodeKind, Tree, extension_of, root_display_name};
+use super::tree::{
+    FileAttributes, FileMetadata, NodeId, NodeKind, Tree, extension_of, root_display_name,
+};
 use super::{ScanContext, ScanOutcome};
 use crate::platform;
 
@@ -53,6 +55,7 @@ struct MftFileMeta {
     is_dir: bool,
     size: u64,
     modified: Option<u64>,
+    metadata: FileMetadata,
 }
 
 #[cfg(windows)]
@@ -122,15 +125,26 @@ fn read_meta(file: &ntfs_reader::NtfsFile<'_>) -> Option<MftFileMeta> {
     }
     let name = summary.best_name?;
     let parent_ref = name.parent_reference();
-    let modified = summary
-        .standard_information
-        .map(|info| info.modified().unix_timestamp().max(0) as u64);
+    let (created, modified, accessed, attributes) = match summary.standard_information {
+        Some(info) => (
+            Some(info.created().unix_timestamp().max(0) as u64),
+            Some(info.modified().unix_timestamp().max(0) as u64),
+            Some(info.accessed().unix_timestamp().max(0) as u64),
+            FileAttributes::from_windows_flags(info.file_attributes()),
+        ),
+        None => (None, None, None, FileAttributes::default()),
+    };
     Some(MftFileMeta {
         name: name.to_string(),
         parent_ref,
         is_dir: file.is_directory(),
         size: summary.size,
         modified,
+        metadata: FileMetadata {
+            created,
+            accessed,
+            attributes,
+        },
     })
 }
 
@@ -237,7 +251,9 @@ fn scan_win(root: &Path, ctx: &ScanContext) -> ScanOutcome {
                 let Some(parent_ref) = root_ref else {
                     continue;
                 };
+                let metadata = meta.metadata;
                 let id = tree.add_detached(meta.name, NodeKind::Dir, 0, None);
+                tree.node_mut(id).metadata = metadata;
                 links.push(MftLink { parent_ref });
                 dirs.insert(number, (id, sys_file.reference()));
                 dirs_seen += 1;
@@ -258,7 +274,9 @@ fn scan_win(root: &Path, ctx: &ScanContext) -> ScanOutcome {
             };
             let record = file.number();
             if meta.is_dir {
+                let metadata = meta.metadata;
                 let id = tree.add_detached(meta.name, NodeKind::Dir, 0, None);
+                tree.node_mut(id).metadata = metadata;
                 links.push(MftLink {
                     parent_ref: meta.parent_ref,
                 });
@@ -271,7 +289,10 @@ fn scan_win(root: &Path, ctx: &ScanContext) -> ScanOutcome {
                 }
             } else {
                 let ext = extension_of(&meta.name);
-                tree.add_detached(meta.name, NodeKind::File { ext }, meta.size, meta.modified);
+                let metadata = meta.metadata;
+                let id =
+                    tree.add_detached(meta.name, NodeKind::File { ext }, meta.size, meta.modified);
+                tree.node_mut(id).metadata = metadata;
                 links.push(MftLink {
                     parent_ref: meta.parent_ref,
                 });

@@ -462,7 +462,7 @@ fn full_hash_file(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan::tree::{NodeKind, RawNode};
+    use crate::scan::tree::{FileMetadata, NodeKind, RawNode};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -513,6 +513,7 @@ mod tests {
             size: 0,
             modified: None,
             error_count: 0,
+            metadata: FileMetadata::default(),
             children,
         };
         let tree = Arc::new(Tree::from_raw(dir.clone(), "root".to_string(), root));
@@ -562,6 +563,7 @@ mod tests {
             size: 0,
             modified: None,
             error_count: 0,
+            metadata: FileMetadata::default(),
             children,
         };
         let tree = Arc::new(Tree::from_raw(dir.clone(), "root".to_string(), root));

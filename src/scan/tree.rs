@@ -8,6 +8,57 @@ pub enum NodeKind {
     File { ext: Option<String> },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FileAttributes {
+    pub readonly: bool,
+    pub hidden: bool,
+    pub system: bool,
+    pub archive: bool,
+    pub compressed: bool,
+    pub sparse: bool,
+    pub reparse_point: bool,
+    pub encrypted: bool,
+    pub offline: bool,
+    pub temporary: bool,
+}
+
+impl FileAttributes {
+    pub fn from_windows_flags(flags: u32) -> Self {
+        Self {
+            readonly: flags & 0x0001 != 0,
+            hidden: flags & 0x0002 != 0,
+            system: flags & 0x0004 != 0,
+            archive: flags & 0x0020 != 0,
+            temporary: flags & 0x0100 != 0,
+            sparse: flags & 0x0200 != 0,
+            reparse_point: flags & 0x0400 != 0,
+            compressed: flags & 0x0800 != 0,
+            offline: flags & 0x1000 != 0,
+            encrypted: flags & 0x4000 != 0,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !self.readonly
+            && !self.hidden
+            && !self.system
+            && !self.archive
+            && !self.compressed
+            && !self.sparse
+            && !self.reparse_point
+            && !self.encrypted
+            && !self.offline
+            && !self.temporary
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FileMetadata {
+    pub created: Option<u64>,
+    pub accessed: Option<u64>,
+    pub attributes: FileAttributes,
+}
+
 #[derive(Clone, Debug)]
 pub struct Node {
     pub parent: Option<NodeId>,
@@ -22,6 +73,7 @@ pub struct Node {
     pub error_count: u32,
     /// Modification time as Unix seconds (files only).
     pub modified: Option<u64>,
+    pub metadata: FileMetadata,
     pub children: Vec<NodeId>,
 }
 
@@ -38,6 +90,7 @@ pub struct RawNode {
     pub kind: NodeKind,
     pub size: u64,
     pub modified: Option<u64>,
+    pub metadata: FileMetadata,
     pub error_count: u32,
     pub children: Vec<RawNode>,
 }
@@ -49,6 +102,7 @@ impl RawNode {
             kind: NodeKind::Dir,
             size: 0,
             modified: None,
+            metadata: FileMetadata::default(),
             error_count: 0,
             children: Vec::new(),
         }
@@ -62,6 +116,7 @@ impl RawNode {
             kind: NodeKind::File { ext },
             size,
             modified,
+            metadata: FileMetadata::default(),
             error_count: 0,
             children: Vec::new(),
         }
@@ -103,6 +158,7 @@ impl Tree {
             dir_count: 0,
             error_count: 0,
             modified: None,
+            metadata: FileMetadata::default(),
             children: Vec::new(),
         };
         Self {
@@ -132,6 +188,7 @@ impl Tree {
             kind,
             size,
             modified,
+            metadata,
             error_count,
             children,
         } = raw;
@@ -146,6 +203,7 @@ impl Tree {
             dir_count: if is_dir { 1 } else { 0 },
             error_count,
             modified,
+            metadata,
             children: Vec::new(),
         });
         self.nodes[parent as usize].children.push(id);
@@ -179,6 +237,7 @@ impl Tree {
             dir_count: if is_dir { 1 } else { 0 },
             error_count: 0,
             modified,
+            metadata: FileMetadata::default(),
             children: Vec::new(),
         });
         self.nodes[parent as usize].children.push(id);
@@ -206,6 +265,7 @@ impl Tree {
             dir_count: if is_dir { 1 } else { 0 },
             error_count: 0,
             modified,
+            metadata: FileMetadata::default(),
             children: Vec::new(),
         });
         id
@@ -435,6 +495,7 @@ mod tests {
             size: 0,
             modified: None,
             error_count: 0,
+            metadata: FileMetadata::default(),
             children: vec![
                 RawNode {
                     name: "big".into(),
@@ -442,6 +503,7 @@ mod tests {
                     size: 0,
                     modified: None,
                     error_count: 0,
+                    metadata: FileMetadata::default(),
                     children: vec![
                         RawNode::file("a.bin", 100, Some(10)),
                         RawNode {
@@ -450,6 +512,7 @@ mod tests {
                             size: 0,
                             modified: None,
                             error_count: 0,
+                            metadata: FileMetadata::default(),
                             children: vec![RawNode::file("b.txt", 50, Some(20))],
                         },
                     ],

@@ -89,7 +89,7 @@ pub fn collect_large_files(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan::tree::{NodeKind, RawNode};
+    use crate::scan::tree::{FileMetadata, NodeKind, RawNode};
     use std::path::Path;
 
     fn sample_tree() -> Tree {
@@ -99,6 +99,7 @@ mod tests {
             size: 0,
             modified: None,
             error_count: 0,
+            metadata: FileMetadata::default(),
             children: vec![
                 RawNode::file("a.bin", 500, Some(10)),
                 RawNode::file("b.bin", 100, Some(30)),

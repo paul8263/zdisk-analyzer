@@ -352,7 +352,7 @@ fn squarify(items: &[(NodeId, f64)], rect: Rect, out: &mut Vec<(NodeId, Rect)>) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan::tree::{NodeKind, RawNode, Tree};
+    use crate::scan::tree::{FileMetadata, NodeKind, RawNode, Tree};
     use std::path::PathBuf;
 
     fn tree_from(children: Vec<RawNode>) -> Tree {
@@ -362,6 +362,7 @@ mod tests {
             size: 0,
             modified: None,
             error_count: 0,
+            metadata: FileMetadata::default(),
             children,
         };
         Tree::from_raw(PathBuf::from(r"C:\data"), "data".to_string(), root)
@@ -413,12 +414,14 @@ mod tests {
             size: 0,
             modified: None,
             error_count: 0,
+            metadata: FileMetadata::default(),
             children: vec![RawNode {
                 name: "dir".into(),
                 kind: NodeKind::Dir,
                 size: 0,
                 modified: None,
                 error_count: 0,
+                metadata: FileMetadata::default(),
                 children: vec![RawNode::file("inner.bin", 100, None)],
             }],
         };
@@ -461,6 +464,7 @@ mod tests {
                 size: 0,
                 modified: None,
                 error_count: 0,
+                metadata: FileMetadata::default(),
                 children: vec![node],
             };
         }
@@ -490,6 +494,7 @@ mod tests {
             size: 0,
             modified: None,
             error_count: 0,
+            metadata: FileMetadata::default(),
             children: files(&sizes),
         };
         let tree = tree_from(vec![dir]);
@@ -506,6 +511,7 @@ mod tests {
             size: 0,
             modified: None,
             error_count: 0,
+            metadata: FileMetadata::default(),
             children: vec![RawNode::file("inner.bin", 10, None)],
         };
         let tree = tree_from(vec![RawNode::file("big.bin", 990, None), dir]);
@@ -565,6 +571,7 @@ mod tests {
             size: 0,
             modified: None,
             error_count: 0,
+            metadata: FileMetadata::default(),
             children,
         };
         let root = dir(
@@ -614,12 +621,14 @@ mod tests {
             size: 0,
             modified: None,
             error_count: 0,
+            metadata: FileMetadata::default(),
             children: vec![RawNode {
                 name: "dir".into(),
                 kind: NodeKind::Dir,
                 size: 0,
                 modified: None,
                 error_count: 0,
+                metadata: FileMetadata::default(),
                 children: vec![RawNode::file("inner.bin", 100, None)],
             }],
         };

@@ -2,10 +2,10 @@ use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, FontWeight, IntoElement, div, px, relative};
+use gpui::{AnyElement, Context, FontWeight, IntoElement, Rgba, div, px, relative};
 
 use crate::app::{AppView, DetailChildSort};
-use crate::scan::tree::{NodeId, NodeKind, Tree};
+use crate::scan::tree::{FileAttributes, NodeId, NodeKind, Tree};
 use crate::ui::{
     DETAILS_W, accent, accent_hover, bg_hover, bg_panel, bg_panel_alt, border, button_base, danger,
     danger_button, text_muted, text_primary, text_secondary, warning,
@@ -34,6 +34,88 @@ fn stat_row(label: &'static str, value: String) -> impl IntoElement {
                 .truncate()
                 .child(value),
         )
+}
+
+fn attribute_badges(attributes: FileAttributes) -> Vec<(&'static str, Rgba)> {
+    let mut badges = Vec::new();
+    if attributes.readonly {
+        badges.push(("只读", text_secondary()));
+    }
+    if attributes.hidden {
+        badges.push(("隐藏", warning()));
+    }
+    if attributes.system {
+        badges.push(("系统", danger()));
+    }
+    if attributes.archive {
+        badges.push(("归档", text_muted()));
+    }
+    if attributes.compressed {
+        badges.push(("压缩", accent()));
+    }
+    if attributes.sparse {
+        badges.push(("稀疏", accent_hover()));
+    }
+    if attributes.encrypted {
+        badges.push(("加密", crate::ui::success()));
+    }
+    if attributes.offline {
+        badges.push(("脱机", text_secondary()));
+    }
+    if attributes.temporary {
+        badges.push(("临时", warning()));
+    }
+    if attributes.reparse_point {
+        badges.push(("重解析点", text_secondary()));
+    }
+    badges
+}
+
+fn attributes_row(attributes: FileAttributes) -> impl IntoElement {
+    let empty = attributes.is_empty();
+    let badges = attribute_badges(attributes);
+    div()
+        .flex()
+        .flex_row()
+        .items_start()
+        .justify_between()
+        .gap_2()
+        .child(
+            div()
+                .text_xs()
+                .text_color(text_muted())
+                .flex_none()
+                .child("属性"),
+        )
+        .when(empty, |el| {
+            el.child(
+                div()
+                    .text_xs()
+                    .text_color(text_secondary())
+                    .flex_none()
+                    .child("普通"),
+            )
+        })
+        .when(!empty, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap_1()
+                    .max_w(px(190.0))
+                    .children(badges.into_iter().map(|(label, color)| {
+                        div()
+                            .px_1()
+                            .rounded_sm()
+                            .bg(color.opacity(0.18))
+                            .text_xs()
+                            .text_color(color)
+                            .child(label)
+                    })),
+            )
+        })
 }
 
 fn rank_in_parent(tree: &Tree, parent_id: NodeId, node_id: NodeId) -> usize {
@@ -420,6 +502,22 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
             stats = stats.child(stat_row("扩展名", format!(".{ext}")));
         }
     }
+    stats = stats
+        .child(stat_row(
+            "创建时间",
+            node.metadata
+                .created
+                .map(format_time)
+                .unwrap_or_else(|| "—".to_string()),
+        ))
+        .child(stat_row(
+            "访问时间",
+            node.metadata
+                .accessed
+                .map(format_time)
+                .unwrap_or_else(|| "—".to_string()),
+        ))
+        .child(attributes_row(node.metadata.attributes));
     if node.error_count > 0 {
         stats = stats.child(
             div()

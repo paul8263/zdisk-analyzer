@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rayon::prelude::*;
 
-use super::tree::{RawNode, Tree, root_display_name};
+use super::tree::{FileAttributes, FileMetadata, RawNode, Tree, root_display_name};
 use super::{ScanContext, ScanOutcome};
 use crate::util::win_path::to_long_path;
 
@@ -16,7 +16,11 @@ pub fn scan(root: &Path, ctx: &ScanContext) -> ScanOutcome {
         return ScanOutcome::Failed(format!("{} 不是文件夹", root.display()));
     }
     let root_name = root_display_name(root);
-    let raw = scan_dir(root, root_name.clone(), ctx);
+    let root_metadata = fs::metadata(to_long_path(root))
+        .map(|meta| metadata_from_fs(&meta))
+        .unwrap_or_default();
+    let mut raw = scan_dir(root, root_name.clone(), ctx);
+    raw.metadata = root_metadata;
     if ctx.is_cancelled() {
         return ScanOutcome::Cancelled;
     }
@@ -92,19 +96,58 @@ fn scan_entry(entry: fs::DirEntry, ctx: &ScanContext) -> RawNode {
     };
 
     let is_reparse = is_reparse_point(&meta);
+    let metadata = metadata_from_fs(&meta);
     if meta.is_dir() {
         if is_reparse {
             // Junction / symlink / mount point: do not follow it.
-            return RawNode::dir(name);
+            let mut raw = RawNode::dir(name);
+            raw.metadata = metadata;
+            return raw;
         }
-        scan_dir(&entry.path(), name, ctx)
+        let mut raw = scan_dir(&entry.path(), name, ctx);
+        raw.metadata = metadata;
+        raw
     } else {
         let size = meta.len();
         let modified = meta.modified().ok().and_then(to_unix_secs);
         ctx.files.fetch_add(1, Ordering::Relaxed);
         ctx.bytes.fetch_add(size, Ordering::Relaxed);
-        RawNode::file(name, size, modified)
+        let mut raw = RawNode::file(name, size, modified);
+        raw.metadata = metadata;
+        raw
     }
+}
+
+fn metadata_from_fs(meta: &fs::Metadata) -> FileMetadata {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        FileMetadata {
+            created: filetime_to_unix(meta.creation_time()),
+            accessed: filetime_to_unix(meta.last_access_time()),
+            attributes: FileAttributes::from_windows_flags(meta.file_attributes()),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        FileMetadata {
+            created: meta.created().ok().and_then(to_unix_secs),
+            accessed: meta.accessed().ok().and_then(to_unix_secs),
+            attributes: FileAttributes {
+                readonly: meta.permissions().readonly(),
+                ..Default::default()
+            },
+        }
+    }
+}
+
+#[cfg(windows)]
+fn filetime_to_unix(filetime: u64) -> Option<u64> {
+    if filetime == 0 {
+        return None;
+    }
+    // FILETIME is 100ns ticks since 1601-01-01.
+    (filetime / 10_000_000).checked_sub(11_644_473_600)
 }
 
 fn is_reparse_point(meta: &fs::Metadata) -> bool {
