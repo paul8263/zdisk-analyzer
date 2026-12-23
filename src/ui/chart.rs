@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::f32::consts::{PI, TAU};
 use std::rc::Rc;
@@ -14,13 +15,13 @@ use crate::app::AppView;
 use crate::scan::tree::NodeId;
 use crate::ui::icons;
 use crate::ui::{
-    TOOLBAR_H, accent, accent_hover, bg_chart, bg_panel, danger, text_muted, text_primary,
+    TOOLBAR_H, accent, accent_hover, bg_chart, bg_panel, border, danger, text_muted, text_primary,
     text_secondary,
 };
 use crate::util::format::{format_bytes, format_percent};
 use crate::viz::ViewMode;
 use crate::viz::palette;
-use crate::viz::sunburst::SunburstLayout;
+use crate::viz::sunburst::{MAX_RINGS, MIN_RINGS, SunburstLayout};
 use crate::viz::treemap::{Rect, TreemapLayout};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,6 +244,169 @@ fn label_color(color: Rgba) -> Rgba {
     }
 }
 
+const LEVEL_SLIDER_W: f32 = 92.0;
+const LEVEL_SLIDER_H: f32 = 24.0;
+const LEVEL_SLIDER_PAD: f32 = 7.0;
+
+fn level_slider_x(levels: u32) -> f32 {
+    let t =
+        (levels.clamp(MIN_RINGS, MAX_RINGS) - MIN_RINGS) as f32 / (MAX_RINGS - MIN_RINGS) as f32;
+    LEVEL_SLIDER_PAD + t * (LEVEL_SLIDER_W - LEVEL_SLIDER_PAD * 2.0)
+}
+
+fn level_slider_value(local_x: f32) -> u32 {
+    let usable = LEVEL_SLIDER_W - LEVEL_SLIDER_PAD * 2.0;
+    let t = ((local_x - LEVEL_SLIDER_PAD) / usable).clamp(0.0, 1.0);
+    let steps = (MAX_RINGS - MIN_RINGS) as f32;
+    MIN_RINGS + (t * steps).round() as u32
+}
+
+/// Floating control in the top-left corner of the sunburst canvas that sets how
+/// many rings (directory levels) are shown at once.
+fn render_level_slider(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+    let levels = view.sunburst_rings.clamp(MIN_RINGS, MAX_RINGS);
+    let bounds_cell: Rc<RefCell<Option<Bounds<Pixels>>>> = Rc::new(RefCell::new(None));
+    let down_cell = bounds_cell.clone();
+    let move_cell = bounds_cell.clone();
+    let paint_cell = bounds_cell;
+
+    let track = canvas(
+        move |_, _, _| {},
+        move |bounds, (), window, _| {
+            *paint_cell.borrow_mut() = Some(bounds);
+            let ox = bounds.origin.x;
+            let oy = bounds.origin.y;
+            let mid_y = LEVEL_SLIDER_H * 0.5;
+            let usable = LEVEL_SLIDER_W - LEVEL_SLIDER_PAD * 2.0;
+            let track_left = LEVEL_SLIDER_PAD - 1.5;
+            let knob_x = level_slider_x(levels);
+            let knob_abs = f32::from(ox) + knob_x;
+
+            window.paint_quad(quad(
+                Bounds {
+                    origin: point(ox + px(track_left), oy + px(mid_y - 2.0)),
+                    size: size(px(usable + 3.0), px(4.0)),
+                },
+                Corners::all(px(2.0)),
+                rgb(0x2b3340),
+                px(0.0),
+                rgb(0x2b3340),
+                BorderStyle::Solid,
+            ));
+            let fill_w = (knob_x - LEVEL_SLIDER_PAD).max(0.0);
+            if fill_w > 0.0 {
+                window.paint_quad(quad(
+                    Bounds {
+                        origin: point(ox + px(LEVEL_SLIDER_PAD), oy + px(mid_y - 2.0)),
+                        size: size(px(fill_w), px(4.0)),
+                    },
+                    Corners::all(px(2.0)),
+                    accent(),
+                    px(0.0),
+                    accent(),
+                    BorderStyle::Solid,
+                ));
+            }
+            for step in MIN_RINGS..=MAX_RINGS {
+                let dot_x = f32::from(ox) + level_slider_x(step);
+                let color = if step <= levels {
+                    accent()
+                } else {
+                    rgb(0x4a5566)
+                };
+                window.paint_quad(quad(
+                    Bounds {
+                        origin: point(px(dot_x - 2.0), oy + px(mid_y - 2.0)),
+                        size: size(px(4.0), px(4.0)),
+                    },
+                    Corners::all(px(2.0)),
+                    color,
+                    px(0.0),
+                    color,
+                    BorderStyle::Solid,
+                ));
+            }
+            window.paint_quad(quad(
+                Bounds {
+                    origin: point(px(knob_abs - 6.5), oy + px(mid_y - 6.5)),
+                    size: size(px(13.0), px(13.0)),
+                },
+                Corners::all(px(6.5)),
+                accent(),
+                px(2.0),
+                bg_panel(),
+                BorderStyle::Solid,
+            ));
+        },
+    );
+
+    let on_down = cx.listener(move |view, event: &MouseDownEvent, _window, cx| {
+        cx.stop_propagation();
+        if let Some(bounds) = *down_cell.borrow() {
+            let local_x = f32::from(event.position.x - bounds.origin.x);
+            view.set_sunburst_rings(level_slider_value(local_x), cx);
+        }
+    });
+    let on_move = cx.listener(move |view, event: &MouseMoveEvent, _window, cx| {
+        cx.stop_propagation();
+        if view.hovered.is_some() || view.hover_pos.is_some() {
+            view.hovered = None;
+            view.hover_pos = None;
+            cx.notify();
+        }
+        if event.pressed_button == Some(MouseButton::Left)
+            && let Some(bounds) = *move_cell.borrow()
+        {
+            let local_x = f32::from(event.position.x - bounds.origin.x);
+            view.set_sunburst_rings(level_slider_value(local_x), cx);
+        }
+    });
+
+    div()
+        .id("levels-control")
+        .absolute()
+        .top(px(12.0))
+        .left(px(12.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .h(px(30.0))
+        .px_3()
+        .rounded_md()
+        .border_1()
+        .border_color(border())
+        .bg(rgba(0x151920eb))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+        )
+        .on_mouse_move(on_move)
+        .child(
+            div()
+                .text_xs()
+                .text_color(text_secondary())
+                .child("显示层级"),
+        )
+        .child(
+            div()
+                .id("levels-slider")
+                .w(px(LEVEL_SLIDER_W))
+                .h(px(LEVEL_SLIDER_H))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, on_down)
+                .child(track.size_full()),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(text_primary())
+                .w(px(28.0))
+                .child(format!("{levels} 层")),
+        )
+        .into_any_element()
+}
+
 pub fn render_chart(
     view: &AppView,
     cx: &mut Context<AppView>,
@@ -383,6 +547,10 @@ pub fn render_chart(
             }),
         )
         .child(canvas(move |_, _, _| {}, paint).size_full());
+
+    if view.view_mode == ViewMode::Sunburst && view.tree.is_some() {
+        container = container.child(render_level_slider(view, cx));
+    }
 
     // Labels for large treemap tiles, drawn as absolutely positioned divs over
     // the canvas. Labels use a fixed 14px line height and stay inside their tile:
