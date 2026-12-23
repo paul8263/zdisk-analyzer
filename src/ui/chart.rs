@@ -672,6 +672,9 @@ pub fn render_chart(
     if let (Some(tree), Some(ChartLayout::Sunburst(l))) = (view.tree.as_ref(), layout.as_ref()) {
         let focus_node = tree.node(view.focus);
         let r = l.center_radius;
+        let name_size = (r * 0.19).clamp(14.0, 20.0);
+        let size_size = (r * 0.145).clamp(12.0, 15.0);
+        let hint_size = (r * 0.12).clamp(10.0, 12.0);
         container = container.child(
             div()
                 .absolute()
@@ -687,8 +690,9 @@ pub fn render_chart(
                 .opacity(center_opacity)
                 .child(
                     div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(name_size))
+                        .line_height(px(name_size * 1.3))
+                        .font_weight(FontWeight::BOLD)
                         .text_color(text_primary())
                         .max_w(px(r * 1.6))
                         .whitespace_nowrap()
@@ -697,14 +701,20 @@ pub fn render_chart(
                 )
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(text_secondary())
+                        .text_size(px(size_size))
+                        .line_height(px(size_size * 1.35))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(text_primary())
+                        .max_w(px(r * 1.6))
+                        .whitespace_nowrap()
+                        .truncate()
                         .child(format_bytes(focus_node.size)),
                 )
                 .when(view.focus != tree.root, |el| {
                     el.child(
                         div()
-                            .text_xs()
+                            .text_size(px(hint_size))
+                            .line_height(px(hint_size * 1.35))
                             .text_color(text_muted())
                             .child("点击中心返回上级"),
                     )
