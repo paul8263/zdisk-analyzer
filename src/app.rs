@@ -94,6 +94,7 @@ pub struct AppView {
     next_highlight_id: u64,
     scan_id: u64,
     pub chart_state: Rc<RefCell<ChartState>>,
+    pub details_insights: RefCell<Option<details::InsightsCache>>,
     pub sunburst_anim: Option<chart::SunburstAnim>,
     pub treemap_anim: Option<chart::TreemapAnim>,
     pub last_scan_path: Option<PathBuf>,
@@ -142,6 +143,7 @@ impl AppView {
             next_highlight_id: 0,
             scan_id: 0,
             chart_state: Rc::new(RefCell::new(ChartState::default())),
+            details_insights: RefCell::new(None),
             sunburst_anim: None,
             treemap_anim: None,
             last_scan_path: None,
@@ -525,6 +527,18 @@ impl AppView {
         let path = tree.path_of(node_id);
         platform::reveal_in_explorer(&path, tree.node(node_id).is_dir());
         cx.notify();
+    }
+
+    pub fn copy_selected_path(&mut self, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.as_ref() else {
+            return;
+        };
+        let Some(node_id) = self.selected else {
+            return;
+        };
+        let path = tree.path_of(node_id);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.display().to_string()));
+        self.show_toast("已复制路径", false, cx);
     }
 
     pub fn set_basket_open(&mut self, open: bool, cx: &mut Context<Self>) {

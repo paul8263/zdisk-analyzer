@@ -1,11 +1,13 @@
+use std::collections::HashMap;
+
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, IntoElement, div, px, relative};
 
 use crate::app::AppView;
-use crate::scan::tree::NodeKind;
+use crate::scan::tree::{NodeId, NodeKind, Tree};
 use crate::ui::{
-    DETAILS_W, bg_hover, bg_panel, bg_panel_alt, border, button_base, danger, danger_button,
-    text_muted, text_primary, text_secondary, warning,
+    DETAILS_W, accent, accent_hover, bg_hover, bg_panel, bg_panel_alt, border, button_base, danger,
+    danger_button, text_muted, text_primary, text_secondary, warning,
 };
 use crate::util::format::{format_bytes, format_count, format_percent, format_time};
 
@@ -33,6 +35,63 @@ fn stat_row(label: &'static str, value: String) -> impl IntoElement {
         )
 }
 
+fn rank_in_parent(tree: &Tree, parent_id: NodeId, node_id: NodeId) -> usize {
+    tree.node(parent_id)
+        .children
+        .iter()
+        .position(|&id| id == node_id)
+        .map_or(1, |index| index + 1)
+}
+
+#[derive(Clone, Default)]
+pub struct DirectoryInsights {
+    /// (extension label, total bytes, file count), largest first.
+    extensions: Vec<(String, u64, u32)>,
+    /// Largest files inside the directory subtree, largest first.
+    largest_files: Vec<(NodeId, u64)>,
+}
+
+pub struct InsightsCache {
+    revision: u64,
+    node_id: NodeId,
+    insights: DirectoryInsights,
+}
+
+fn compute_insights(tree: &Tree, root: NodeId) -> DirectoryInsights {
+    let mut by_ext: HashMap<String, (u64, u32)> = HashMap::new();
+    let mut largest: Vec<(NodeId, u64)> = Vec::new();
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        let node = tree.node(id);
+        if node.is_dir() {
+            stack.extend(node.children.iter().copied());
+            continue;
+        }
+        let label = match &node.kind {
+            NodeKind::File { ext: Some(ext) } => format!(".{ext}"),
+            _ => "无扩展名".to_string(),
+        };
+        let entry = by_ext.entry(label).or_insert((0, 0));
+        entry.0 += node.size;
+        entry.1 += 1;
+        if largest.len() < 5 || largest.last().is_some_and(|&(_, size)| node.size > size) {
+            largest.push((id, node.size));
+            largest.sort_by_key(|b| std::cmp::Reverse(b.1));
+            largest.truncate(5);
+        }
+    }
+    let mut extensions: Vec<(String, u64, u32)> = by_ext
+        .into_iter()
+        .map(|(label, (size, count))| (label, size, count))
+        .collect();
+    extensions.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    extensions.truncate(5);
+    DirectoryInsights {
+        extensions,
+        largest_files: largest,
+    }
+}
+
 pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let (Some(tree), Some(node_id)) = (view.tree.as_ref(), view.selected) else {
         return div().into_any_element();
@@ -45,6 +104,24 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let path = tree.path_of(node_id);
     let marked_here = view.marked_nodes.contains(&node_id);
     let marked_parent = view.marked_parent(node_id);
+
+    let insights = if node.is_dir() && !node.children.is_empty() {
+        let mut cache = view.details_insights.borrow_mut();
+        let stale = !matches!(
+            cache.as_ref(),
+            Some(c) if c.revision == view.tree_revision && c.node_id == node_id
+        );
+        if stale {
+            *cache = Some(InsightsCache {
+                revision: view.tree_revision,
+                node_id,
+                insights: compute_insights(tree, node_id),
+            });
+        }
+        cache.as_ref().map(|c| c.insights.clone())
+    } else {
+        None
+    };
 
     let kind_label = match &node.kind {
         NodeKind::Dir => "文件夹".to_string(),
@@ -139,6 +216,73 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .child(div().h(px(1.0)).w_full().bg(border()).flex_none());
 
     let mut stats = div().flex().flex_col().gap_2().flex_none();
+    if let Some(parent_id) = node.parent {
+        let parent = tree.node(parent_id);
+        stats = stats.child(
+            div()
+                .id("detail-parent")
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .rounded_md()
+                .cursor_pointer()
+                .hover(|s| s.bg(bg_hover()))
+                .on_click(cx.listener(move |view, _, _, cx| view.focus_node(parent_id, cx)))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(text_muted())
+                        .flex_none()
+                        .child("所在目录"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(text_primary())
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(parent.name.to_string()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(text_muted())
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .child(format!("· {}", format_bytes(parent.size))),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(text_muted())
+                                .flex_none()
+                                .child("›"),
+                        ),
+                ),
+        );
+        stats = stats
+            .child(stat_row(
+                "占父目录",
+                format_percent(node.size, parent.size.max(1)),
+            ))
+            .child(stat_row(
+                "同级排名",
+                format!(
+                    "第 {} 大 / 共 {} 项",
+                    rank_in_parent(tree, parent_id, node_id),
+                    parent.children.len()
+                ),
+            ));
+    }
     if node.is_dir() {
         stats = stats
             .child(stat_row("包含文件", format_count(node.file_count as u64)))
@@ -146,8 +290,50 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 "包含文件夹",
                 format_count(node.dir_count.saturating_sub(1) as u64),
             ));
-    } else if let Some(modified) = node.modified {
-        stats = stats.child(stat_row("修改时间", format_time(modified)));
+        if node.file_count > 0 {
+            stats = stats.child(stat_row(
+                "平均文件大小",
+                format_bytes(node.size / node.file_count as u64),
+            ));
+        }
+        if let Some(&largest_id) = node.children.iter().max_by_key(|&&id| tree.node(id).size) {
+            let largest = tree.node(largest_id);
+            stats = stats.child(
+                div()
+                    .id(("detail-largest-child", largest_id))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(bg_hover()))
+                    .on_click(cx.listener(move |view, _, _, cx| view.click_node(largest_id, 1, cx)))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(text_muted())
+                            .flex_none()
+                            .child("最大子项"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(text_secondary())
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(format!("{} · {}", largest.name, format_bytes(largest.size))),
+                    ),
+            );
+        }
+    } else {
+        if let Some(modified) = node.modified {
+            stats = stats.child(stat_row("修改时间", format_time(modified)));
+        }
+        if let NodeKind::File { ext: Some(ext) } = &node.kind {
+            stats = stats.child(stat_row("扩展名", format!(".{ext}")));
+        }
     }
     if node.error_count > 0 {
         stats = stats.child(
@@ -223,7 +409,11 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                                 .text_color(text_secondary())
                                 .flex_none()
                                 .whitespace_nowrap()
-                                .child(format_bytes(child.size)),
+                                .child(format!(
+                                    "{} · {}",
+                                    format_bytes(child.size),
+                                    format_percent(child.size, node.size.max(1))
+                                )),
                         ),
                 )
                 .child(
@@ -244,6 +434,160 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
             list = list.child(item);
         }
         body = body.child(list);
+    }
+
+    if let Some(insights) = &insights {
+        if !insights.extensions.is_empty() {
+            body = body
+                .child(div().h(px(1.0)).w_full().bg(border()).flex_none())
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(text_muted())
+                        .flex_none()
+                        .child("文件类型 Top 5"),
+                );
+            let mut list = div().flex().flex_col().gap_2().flex_none();
+            for (index, (label, size, count)) in insights.extensions.iter().enumerate() {
+                let fraction = if node.size > 0 {
+                    (*size as f64 / node.size as f64) as f32
+                } else {
+                    0.0
+                };
+                let item = div()
+                    .id(("detail-ext", index))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(text_primary())
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .child(label.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(text_secondary())
+                                    .flex_none()
+                                    .whitespace_nowrap()
+                                    .child(format!(
+                                        "{} · {} · {} 个",
+                                        format_bytes(*size),
+                                        format_percent(*size, node.size.max(1)),
+                                        format_count(*count as u64)
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(3.0))
+                            .rounded_full()
+                            .bg(bg_panel_alt())
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(fraction.clamp(0.0, 1.0)))
+                                    .rounded_full()
+                                    .bg(accent()),
+                            ),
+                    );
+                list = list.child(item);
+            }
+            body = body.child(list);
+        }
+        if !insights.largest_files.is_empty() {
+            body = body
+                .child(div().h(px(1.0)).w_full().bg(border()).flex_none())
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(text_muted())
+                        .flex_none()
+                        .child("最大文件 Top 5"),
+                );
+            let mut list = div().flex().flex_col().gap_2().flex_none();
+            for (file_id, size) in &insights.largest_files {
+                let file_id = *file_id;
+                let file = tree.node(file_id);
+                let fraction = if node.size > 0 {
+                    (*size as f64 / node.size as f64) as f32
+                } else {
+                    0.0
+                };
+                let item = div()
+                    .id(("detail-largest-file", file_id))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(bg_hover()))
+                    .on_click(cx.listener(move |view, _, _, cx| view.click_node(file_id, 1, cx)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(text_primary())
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .child(file.name.to_string()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(text_secondary())
+                                    .flex_none()
+                                    .whitespace_nowrap()
+                                    .child(format!(
+                                        "{} · {}",
+                                        format_bytes(*size),
+                                        format_percent(*size, node.size.max(1))
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(3.0))
+                            .rounded_full()
+                            .bg(bg_panel_alt())
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(fraction.clamp(0.0, 1.0)))
+                                    .rounded_full()
+                                    .bg(text_muted()),
+                            ),
+                    );
+                list = list.child(item);
+            }
+            body = body.child(list);
+        }
     }
 
     let is_root = node_id == tree.root;
@@ -302,11 +646,32 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         )
         .child(
             div()
-                .text_xs()
-                .text_color(text_muted())
-                .whitespace_nowrap()
-                .truncate()
-                .child(path.display().to_string()),
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(text_muted())
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(path.display().to_string()),
+                )
+                .child(
+                    div()
+                        .id("copy-path")
+                        .text_xs()
+                        .text_color(accent())
+                        .flex_none()
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(accent_hover()))
+                        .on_click(cx.listener(|view, _, _, cx| view.copy_selected_path(cx)))
+                        .child("复制路径"),
+                ),
         )
         .into_any_element()
 }
