@@ -204,8 +204,18 @@ fn render_expanded(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                         ),
                 )
                 .child(
-                    button_base("relaunch-admin", "以管理员身份重启", true)
-                        .on_click(cx.listener(|view, _, _, cx| view.relaunch_as_admin(cx))),
+                    button_base(
+                        "relaunch-admin",
+                        if view.relaunching {
+                            "正在提权…"
+                        } else {
+                            "以管理员身份重启"
+                        },
+                        !view.relaunching,
+                    )
+                    .when(!view.relaunching, |el| {
+                        el.on_click(cx.listener(|view, _, _, cx| view.relaunch_as_admin(cx)))
+                    }),
                 ),
         );
     }

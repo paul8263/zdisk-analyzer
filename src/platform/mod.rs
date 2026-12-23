@@ -12,39 +12,73 @@ pub fn is_admin() -> bool {
     }
 }
 
-/// Relaunch the current executable elevated via the UAC prompt.
-pub fn relaunch_as_admin() -> Result<(), String> {
+/// Relaunch the current executable elevated via the UAC prompt. The optional
+/// initial path is passed to the elevated instance so it can resume scanning.
+pub fn relaunch_as_admin(initial_path: Option<&Path>) -> Result<(), String> {
     #[cfg(windows)]
     {
+        use std::mem::size_of;
         use std::os::windows::ffi::OsStrExt;
-        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::Foundation::{CloseHandle, HWND};
+        use windows::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
+        };
+        use windows::Win32::System::Threading::WaitForInputIdle;
+        use windows::Win32::UI::Shell::{
+            SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+        };
         use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
         use windows::core::{PCWSTR, w};
 
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let wide: Vec<u16> = exe
+        let exe_wide: Vec<u16> = exe
             .as_os_str()
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
-        let result = unsafe {
-            ShellExecuteW(
-                None,
-                w!("runas"),
-                PCWSTR(wide.as_ptr()),
-                None,
-                None,
-                SW_SHOWNORMAL,
-            )
-        };
-        if result.0 as isize > 32 {
-            Ok(())
+        let params = initial_path
+            .map(|path| format!("\"{}\"", path.display()))
+            .unwrap_or_default();
+        let params_wide: Vec<u16> = params.encode_utf16().chain(std::iter::once(0)).collect();
+        let lp_parameters = if params.is_empty() {
+            PCWSTR::null()
         } else {
-            Err("无法以管理员身份重新启动".to_string())
+            PCWSTR(params_wide.as_ptr())
+        };
+
+        let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let result = (|| -> Result<(), String> {
+            let mut info = SHELLEXECUTEINFOW {
+                cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+                fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+                hwnd: HWND::default(),
+                lpVerb: w!("runas"),
+                lpFile: PCWSTR(exe_wide.as_ptr()),
+                lpParameters: lp_parameters,
+                lpDirectory: PCWSTR::null(),
+                nShow: SW_SHOWNORMAL.0,
+                ..Default::default()
+            };
+            unsafe { ShellExecuteExW(&mut info) }
+                .map_err(|e| format!("无法以管理员身份重新启动：{e}"))?;
+            if !info.hProcess.is_invalid() {
+                unsafe {
+                    // Give the elevated instance time to initialize its window
+                    // loop before this process exits.
+                    let _ = WaitForInputIdle(info.hProcess, 3000);
+                    let _ = CloseHandle(info.hProcess);
+                }
+            }
+            Ok(())
+        })();
+        if init.is_ok() {
+            unsafe { CoUninitialize() };
         }
+        result
     }
     #[cfg(not(windows))]
     {
+        let _ = initial_path;
         Err("仅支持 Windows".to_string())
     }
 }

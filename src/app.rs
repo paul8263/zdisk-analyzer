@@ -90,6 +90,7 @@ pub struct AppView {
     pub marked_nodes: HashSet<NodeId>,
     pub confirm_delete_all: bool,
     pub show_about: bool,
+    pub relaunching: bool,
     pub deleting: bool,
     pub delete_done: usize,
     pub delete_total: usize,
@@ -146,6 +147,7 @@ impl AppView {
             marked_nodes: HashSet::new(),
             confirm_delete_all: false,
             show_about: false,
+            relaunching: false,
             deleting: false,
             delete_done: 0,
             delete_total: 0,
@@ -1185,10 +1187,34 @@ impl AppView {
     }
 
     pub fn relaunch_as_admin(&mut self, cx: &mut Context<Self>) {
-        match platform::relaunch_as_admin() {
-            Ok(()) => cx.quit(),
-            Err(err) => self.show_toast(err, true, cx),
+        if self.relaunching {
+            return;
         }
+        self.relaunching = true;
+        let initial_path = self.last_scan_path.clone();
+        let (tx, rx) = flume::bounded(1);
+        std::thread::spawn(move || {
+            let result = platform::relaunch_as_admin(initial_path.as_deref());
+            let _ = tx.send(result);
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(result) = rx.recv_async().await {
+                let _ = this.update(cx, |view, cx| match result {
+                    Ok(()) => {
+                        if let Some(cancel) = view.scan_cancel.take() {
+                            cancel.store(true, Ordering::Relaxed);
+                        }
+                        cx.quit();
+                    }
+                    Err(err) => {
+                        view.relaunching = false;
+                        view.show_toast(err, true, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+        cx.notify();
     }
 
     pub fn handle_drop(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
