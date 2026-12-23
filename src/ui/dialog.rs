@@ -1,5 +1,10 @@
+use std::sync::Arc;
+
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, FontWeight, IntoElement, div, px};
+use gpui::{
+    AnyElement, Context, FontWeight, Image, ImageFormat, ImageSource, IntoElement, MouseButton,
+    MouseDownEvent, div, img, px,
+};
 
 use crate::app::AppView;
 use crate::ui::{
@@ -159,6 +164,121 @@ pub fn render_toast(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .cursor_pointer()
                 .on_click(cx.listener(|view, _, _, cx| view.dismiss_toast(cx)))
                 .child(toast.text.clone()),
+        )
+        .into_any_element()
+}
+
+fn app_icon() -> ImageSource {
+    ImageSource::Image(Arc::new(Image {
+        format: ImageFormat::Png,
+        bytes: include_bytes!("../../assets/icon-128.png").to_vec(),
+        id: 0x5a44_4953_4b00_0001,
+    }))
+}
+
+fn info_row(label: &'static str, value: &'static str) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(
+            div()
+                .text_xs()
+                .text_color(text_muted())
+                .flex_none()
+                .child(label),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(text_secondary())
+                .whitespace_nowrap()
+                .child(value),
+        )
+}
+
+pub fn render_about(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+    if !view.show_about {
+        return div().into_any_element();
+    }
+    div()
+        .absolute()
+        .left(px(0.0))
+        .top(px(0.0))
+        .w_full()
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(overlay())
+        .occlude()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|view, _event: &MouseDownEvent, _window, cx| view.close_about(cx)),
+        )
+        .child(
+            div()
+                .w(px(420.0))
+                .p_5()
+                .rounded_lg()
+                .bg(bg_panel())
+                .border_1()
+                .border_color(border())
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_3()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _event: &MouseDownEvent, _window, cx| cx.stop_propagation()),
+                )
+                .child(img(app_icon()).size(px(72.0)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_2xl()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(text_primary())
+                                .child("ZDisk Analyzer"),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(text_secondary())
+                                .child("ZDisk 磁盘空间分析"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(text_muted())
+                                .child(format!("版本 {}", env!("CARGO_PKG_VERSION"))),
+                        ),
+                )
+                .child(div().w_full().h(px(1.0)).bg(border()))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(info_row("简介", "磁盘空间分析工具"))
+                        .child(info_row("作者", "Yao Zhang"))
+                        .child(info_row("邮箱", "xzhangyao@126.com"))
+                        .child(info_row("许可证", "Apache License 2.0")),
+                )
+                .child(
+                    div().w_full().flex().justify_end().child(
+                        button_base("about-close", "关闭", true)
+                            .on_click(cx.listener(|view, _, _, cx| view.close_about(cx))),
+                    ),
+                ),
         )
         .into_any_element()
 }

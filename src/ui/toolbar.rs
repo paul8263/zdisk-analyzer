@@ -182,11 +182,18 @@ pub fn render_toolbar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .border_color(border())
         .child(
             div()
+                .id("about-open")
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap_2()
                 .flex_none()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .hover(|s| s.bg(bg_hover()))
+                .on_click(cx.listener(|view, _, _, cx| view.open_about(cx)))
                 .child(
                     div()
                         .text_lg()

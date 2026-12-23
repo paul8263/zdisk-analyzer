@@ -89,6 +89,7 @@ pub struct AppView {
     basket_resize: Option<BasketResize>,
     pub marked_nodes: HashSet<NodeId>,
     pub confirm_delete_all: bool,
+    pub show_about: bool,
     pub deleting: bool,
     pub delete_done: usize,
     pub delete_total: usize,
@@ -144,6 +145,7 @@ impl AppView {
             basket_resize: None,
             marked_nodes: HashSet::new(),
             confirm_delete_all: false,
+            show_about: false,
             deleting: false,
             delete_done: 0,
             delete_total: 0,
@@ -605,7 +607,7 @@ impl AppView {
     pub fn handle_chart_click(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         self.detail_hovered = None;
         self.basket_hovered = None;
-        if self.confirm_delete_all {
+        if self.confirm_delete_all || self.show_about {
             return;
         }
         if chart::in_sunburst_center(self, event.position) {
@@ -696,6 +698,24 @@ impl AppView {
         let path = tree.path_of(node_id);
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.display().to_string()));
         self.show_toast("已复制路径", false, cx);
+    }
+
+    pub fn open_about(&mut self, cx: &mut Context<Self>) {
+        if !self.show_about {
+            self.show_about = true;
+            self.hovered = None;
+            self.hover_pos = None;
+            self.detail_hovered = None;
+            self.basket_hovered = None;
+            cx.notify();
+        }
+    }
+
+    pub fn close_about(&mut self, cx: &mut Context<Self>) {
+        if self.show_about {
+            self.show_about = false;
+            cx.notify();
+        }
     }
 
     pub fn set_basket_open(&mut self, open: bool, cx: &mut Context<Self>) {
@@ -1004,7 +1024,7 @@ impl AppView {
     }
 
     pub fn handle_chart_right_click(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
-        if self.confirm_delete_all {
+        if self.confirm_delete_all || self.show_about {
             return;
         }
         if let Some(node_id) = chart::node_at(self, event.position) {
@@ -1184,6 +1204,12 @@ impl AppView {
     }
 
     pub fn handle_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if self.show_about {
+            if event.keystroke.key.as_str() == "escape" {
+                self.close_about(cx);
+            }
+            return;
+        }
         match event.keystroke.key.as_str() {
             "backspace" | "left" => {
                 if !self.confirm_delete_all {
@@ -1331,6 +1357,9 @@ impl Render for AppView {
         }
         if self.toast.is_some() {
             root = root.child(dialog::render_toast(self, cx));
+        }
+        if self.show_about {
+            root = root.child(dialog::render_about(self, cx));
         }
         root
     }
