@@ -93,7 +93,7 @@ impl SelectionVisual {
 /// Soft glow layers around a highlighted node, from the inner halo outward.
 const GLOW_LAYER_ALPHA: [f32; 8] = [0.30, 0.22, 0.16, 0.11, 0.075, 0.05, 0.032, 0.02];
 const GLOW_LAYER_WIDTH: f32 = 4.0;
-const SPOTLIGHT_DIM: f32 = 0.42;
+const SPOTLIGHT_DIM: f32 = 0.28;
 const SPOTLIGHT_COLOR: u32 = 0x06080c;
 const SELECTION_SHIFT: f32 = 3.0;
 
@@ -895,13 +895,21 @@ pub fn render_chart(
             } else {
                 0.0
             };
-            let label_opacity = 1.0 - selection.spotlight * (1.0 - sel.max(hover)) * 0.6;
+            let boost = sel.max(hover);
+            let mut actual_color = rect.color;
+            if boost > 0.0 {
+                actual_color = mix_color(actual_color, palette::hover_color(actual_color), boost);
+            }
+            let dim = selection.spotlight * (1.0 - boost) * SPOTLIGHT_DIM;
+            if dim > 0.001 {
+                actual_color = mix_color(actual_color, rgb(SPOTLIGHT_COLOR), dim);
+            }
             if rect.is_dir {
                 let header = rect.header_height();
                 if header <= 0.0 {
                     continue;
                 }
-                let color = label_color(palette::darken(rect.color, 0.6));
+                let color = label_color(palette::darken(actual_color, 0.6));
                 let show_icon = width >= 76.0;
                 container = container.child(
                     div()
@@ -910,7 +918,6 @@ pub fn render_chart(
                         .top(px(rect.y + 2.0))
                         .w(px(width))
                         .h(px(header - 3.0))
-                        .opacity(label_opacity)
                         .flex()
                         .flex_row()
                         .items_center()
@@ -941,7 +948,7 @@ pub fn render_chart(
                 // The last displayed directory level has no child tiles, so its
                 // body is free to show how much space the directory occupies.
                 if rect.is_terminal && rect.h >= header + 20.0 {
-                    let size_color = label_color(rect.color);
+                    let size_color = label_color(actual_color);
                     container = container.child(
                         div()
                             .absolute()
@@ -949,7 +956,6 @@ pub fn render_chart(
                             .top(px(rect.y + header + 2.0))
                             .w(px(width))
                             .h(px(14.0))
-                            .opacity(label_opacity)
                             .overflow_hidden()
                             .child(
                                 div()
@@ -963,7 +969,7 @@ pub fn render_chart(
                     );
                 }
             } else {
-                let color = label_color(rect.color);
+                let color = label_color(actual_color);
                 let show_size = rect.h >= 38.0 && width >= 64.0;
                 container = container.child(
                     div()
@@ -972,7 +978,6 @@ pub fn render_chart(
                         .top(px(rect.y + 2.0))
                         .w(px(width))
                         .overflow_hidden()
-                        .opacity(label_opacity)
                         .flex()
                         .flex_col()
                         .child(

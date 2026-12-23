@@ -145,12 +145,15 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .child(
             div()
                 .id("close-details")
-                .text_sm()
+                .text_xs()
                 .text_color(text_secondary())
+                .px_2()
+                .py_1()
+                .rounded_md()
                 .cursor_pointer()
-                .hover(|s| s.text_color(text_primary()))
+                .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
                 .on_click(cx.listener(|view, _, _, cx| view.clear_selection(cx)))
-                .child("×"),
+                .child("取消选中"),
         );
 
     let mut body = div()
