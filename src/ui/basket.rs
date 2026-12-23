@@ -285,7 +285,7 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .child(div().text_xs().text_color(text_muted()).child("排序"))
         .children(
             [
-                (BasketSort::Default, "默认"),
+                (BasketSort::Default, "加入顺序"),
                 (BasketSort::SizeDesc, "大小↓"),
                 (BasketSort::SizeAsc, "大小↑"),
                 (BasketSort::Name, "名称"),
