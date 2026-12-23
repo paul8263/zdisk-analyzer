@@ -891,12 +891,29 @@ impl AppView {
             self.show_toast("该路径不在当前扫描结果中", false, cx);
             return;
         };
-        let parent = tree.node(node_id).parent.unwrap_or(tree.root);
-        self.focus = parent;
-        self.selected = Some(node_id);
         self.hovered = None;
+        self.hover_pos = None;
         self.detail_hovered = None;
         self.basket_hovered = None;
+        if chart::is_node_visible(self, node_id) {
+            self.selected = Some(node_id);
+            cx.notify();
+            return;
+        }
+        match tree.node(node_id).parent {
+            Some(parent_id) => {
+                self.focus = parent_id;
+                self.selected = Some(node_id);
+                self.selection_anim = None;
+                self.last_selected = None;
+            }
+            None => {
+                // The scan root itself is never painted in the chart; show the
+                // root directory without selecting it.
+                self.focus = tree.root;
+                self.clear_selection_for_focus_change();
+            }
+        }
         cx.notify();
     }
 

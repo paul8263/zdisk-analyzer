@@ -465,6 +465,16 @@ pub fn click_at(view: &AppView, position: Point<Pixels>) -> Option<ChartClick> {
     }
 }
 
+/// Whether `node_id` is actually painted in the current chart layout.
+pub fn is_node_visible(view: &AppView, node_id: NodeId) -> bool {
+    let layout = view.chart_state.borrow().layout.clone();
+    match layout {
+        Some(ChartLayout::Treemap(l)) => l.rects.iter().any(|r| r.node_id == node_id),
+        Some(ChartLayout::Sunburst(l)) => l.sectors.iter().any(|s| s.node_id == node_id),
+        None => false,
+    }
+}
+
 pub fn in_sunburst_center(view: &AppView, position: Point<Pixels>) -> bool {
     let layout = view.chart_state.borrow().layout.clone();
     let Some(ChartLayout::Sunburst(l)) = layout else {
