@@ -1,9 +1,10 @@
 use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, IntoElement, div, px, relative};
 
-use crate::app::AppView;
+use crate::app::{AppView, DetailChildSort};
 use crate::scan::tree::{NodeId, NodeKind, Tree};
 use crate::ui::{
     DETAILS_W, accent, accent_hover, bg_hover, bg_panel, bg_panel_alt, border, button_base, danger,
@@ -49,6 +50,8 @@ pub struct DirectoryInsights {
     extensions: Vec<(String, u64, u32)>,
     /// Largest files inside the directory subtree, largest first.
     largest_files: Vec<(NodeId, u64)>,
+    /// (node id, size, modified unix seconds), most recently modified first.
+    recent_files: Vec<(NodeId, u64, u64)>,
 }
 
 pub struct InsightsCache {
@@ -112,6 +115,7 @@ impl InsightsStore {
 pub fn compute_insights(tree: &Tree, root: NodeId) -> DirectoryInsights {
     let mut by_ext: HashMap<String, (u64, u32)> = HashMap::new();
     let mut largest: Vec<(NodeId, u64)> = Vec::new();
+    let mut recent: Vec<(NodeId, u64, u64)> = Vec::new();
     let mut stack = vec![root];
     while let Some(id) = stack.pop() {
         let node = tree.node(id);
@@ -131,6 +135,13 @@ pub fn compute_insights(tree: &Tree, root: NodeId) -> DirectoryInsights {
             largest.sort_by_key(|b| std::cmp::Reverse(b.1));
             largest.truncate(5);
         }
+        if let Some(modified) = node.modified
+            && (recent.len() < 5 || recent.last().is_some_and(|&(_, _, time)| modified > time))
+        {
+            recent.push((id, node.size, modified));
+            recent.sort_by_key(|b| std::cmp::Reverse(b.2));
+            recent.truncate(5);
+        }
     }
     let mut extensions: Vec<(String, u64, u32)> = by_ext
         .into_iter()
@@ -141,6 +152,26 @@ pub fn compute_insights(tree: &Tree, root: NodeId) -> DirectoryInsights {
     DirectoryInsights {
         extensions,
         largest_files: largest,
+        recent_files: recent,
+    }
+}
+
+fn format_relative_time(modified: u64) -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(modified);
+    let diff = now.saturating_sub(modified);
+    if diff < 60 {
+        "刚刚".to_string()
+    } else if diff < 3600 {
+        format!("{} 分钟前", diff / 60)
+    } else if diff < 86_400 {
+        format!("{} 小时前", diff / 3600)
+    } else if diff < 86_400 * 7 {
+        format!("{} 天前", diff / 86_400)
+    } else {
+        format_time(modified)
     }
 }
 
@@ -459,8 +490,101 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         body = body
             .child(div().h(px(1.0)).w_full().bg(border()).flex_none())
             .child(children_header);
+
+        let total_children = node.children.len();
+        let mut ordered: Vec<NodeId> = node.children.clone();
+        match view.detail_children_sort {
+            DetailChildSort::Size => {}
+            DetailChildSort::Name => ordered.sort_by(|&a, &b| {
+                tree.node(a)
+                    .name
+                    .to_lowercase()
+                    .cmp(&tree.node(b).name.to_lowercase())
+                    .then_with(|| tree.node(b).size.cmp(&tree.node(a).size))
+            }),
+            DetailChildSort::Modified => ordered.sort_by(|&a, &b| {
+                tree.node(b)
+                    .modified
+                    .unwrap_or(0)
+                    .cmp(&tree.node(a).modified.unwrap_or(0))
+                    .then_with(|| tree.node(b).size.cmp(&tree.node(a).size))
+            }),
+        }
+        let max_shown = if view.detail_children_expanded {
+            total_children.min(500)
+        } else {
+            total_children.min(10)
+        };
+
+        let mut sort_links = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .flex_none()
+            .child(div().text_xs().text_color(text_muted()).child("排序"));
+        for (index, (sort, label)) in [
+            (DetailChildSort::Size, "大小"),
+            (DetailChildSort::Name, "名称"),
+            (DetailChildSort::Modified, "时间"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let active = view.detail_children_sort == sort;
+            sort_links = sort_links.child(
+                div()
+                    .id(("detail-child-sort", index))
+                    .px_1()
+                    .rounded_md()
+                    .text_xs()
+                    .text_color(if active { accent() } else { text_muted() })
+                    .cursor_pointer()
+                    .hover(|s| {
+                        s.bg(bg_hover()).text_color(if active {
+                            accent_hover()
+                        } else {
+                            text_secondary()
+                        })
+                    })
+                    .on_click(
+                        cx.listener(move |view, _, _, cx| view.set_detail_children_sort(sort, cx)),
+                    )
+                    .child(label),
+            );
+        }
+        let mut children_controls = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .flex_none()
+            .child(sort_links);
+        if total_children > 10 {
+            let toggle_label = if view.detail_children_expanded {
+                "收起".to_string()
+            } else {
+                format!("展开全部 ({total_children})")
+            };
+            children_controls = children_controls.child(
+                div()
+                    .id("detail-children-toggle")
+                    .text_xs()
+                    .text_color(accent())
+                    .flex_none()
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(accent_hover()))
+                    .on_click(
+                        cx.listener(|view, _, _, cx| view.toggle_detail_children_expanded(cx)),
+                    )
+                    .child(toggle_label),
+            );
+        }
+        body = body.child(children_controls);
+
         let mut list = div().flex().flex_col().gap_2().flex_none();
-        for &child_id in node.children.iter().take(10) {
+        for &child_id in ordered.iter().take(max_shown) {
             let child = tree.node(child_id);
             let fraction = if node.size > 0 {
                 (child.size as f64 / node.size as f64) as f32
@@ -531,6 +655,15 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
             list = list.child(item);
         }
         body = body.child(list);
+        if total_children > max_shown {
+            body = body.child(
+                div()
+                    .text_xs()
+                    .text_color(text_muted())
+                    .flex_none()
+                    .child(format!("仅显示前 {max_shown} 项，共 {total_children} 项")),
+            );
+        }
     }
 
     if node.is_dir() && !node.children.is_empty() && insights.is_none() {
@@ -656,7 +789,9 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                             view.clear_detail_hover_if(file_id, cx);
                         }
                     }))
-                    .on_click(cx.listener(move |view, _, _, cx| view.click_node(file_id, 1, cx)))
+                    .on_click(
+                        cx.listener(move |view, _, _, cx| view.locate_node_in_chart(file_id, cx)),
+                    )
                     .child(
                         div()
                             .flex()
@@ -699,6 +834,65 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                                     .rounded_full()
                                     .bg(text_muted()),
                             ),
+                    );
+                list = list.child(item);
+            }
+            body = body.child(list);
+        }
+        if !insights.recent_files.is_empty() {
+            body = body
+                .child(div().h(px(1.0)).w_full().bg(border()).flex_none())
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(text_muted())
+                        .flex_none()
+                        .child("最近修改 Top 5"),
+                );
+            let mut list = div().flex().flex_col().gap_2().flex_none();
+            for (file_id, size, modified) in &insights.recent_files {
+                let file_id = *file_id;
+                let file = tree.node(file_id);
+                let item = div()
+                    .id(("detail-recent-file", file_id))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(bg_hover()))
+                    .on_hover(cx.listener(move |view, hovered: &bool, _window, cx| {
+                        if *hovered {
+                            view.set_detail_hover(Some(file_id), cx);
+                        } else {
+                            view.clear_detail_hover_if(file_id, cx);
+                        }
+                    }))
+                    .on_click(
+                        cx.listener(move |view, _, _, cx| view.locate_node_in_chart(file_id, cx)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(text_primary())
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(file.name.to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(text_muted())
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(format!(
+                                "{} · {}",
+                                format_bytes(*size),
+                                format_relative_time(*modified)
+                            )),
                     );
                 list = list.child(item);
             }

@@ -95,6 +95,13 @@ pub enum BasketSort {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DetailChildSort {
+    Size,
+    Name,
+    Modified,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BasketFilter {
     All,
     Failed,
@@ -121,6 +128,9 @@ pub struct AppView {
     pub detail_hovered: Option<NodeId>,
     /// Node highlighted from the delete basket list (no chart tooltip).
     pub basket_hovered: Option<NodeId>,
+    pub detail_children_expanded: bool,
+    pub detail_children_sort: DetailChildSort,
+    detail_children_node: Option<NodeId>,
     /// Cursor position in chart-local coordinates while hovering a tile.
     pub hover_pos: Option<(f32, f32)>,
     pub selected: Option<NodeId>,
@@ -198,6 +208,9 @@ impl AppView {
             hovered: None,
             detail_hovered: None,
             basket_hovered: None,
+            detail_children_expanded: false,
+            detail_children_sort: DetailChildSort::Size,
+            detail_children_node: None,
             hover_pos: None,
             selected: None,
             view_mode: ViewMode::Sunburst,
@@ -825,6 +838,57 @@ impl AppView {
         self.hovered = None;
         self.hover_pos = None;
         self.context_menu = Some(ChartContextMenu { node_id, x, y });
+        cx.notify();
+    }
+
+    pub fn toggle_detail_children_expanded(&mut self, cx: &mut Context<Self>) {
+        self.detail_children_expanded = !self.detail_children_expanded;
+        cx.notify();
+    }
+
+    pub fn set_detail_children_sort(&mut self, sort: DetailChildSort, cx: &mut Context<Self>) {
+        if self.detail_children_sort != sort {
+            self.detail_children_sort = sort;
+            cx.notify();
+        }
+    }
+
+    /// Locate a node in the chart: keep the current focus when the node is
+    /// already visible, otherwise switch to its parent directory. In list views
+    /// this simply selects the node without switching views.
+    pub fn locate_node_in_chart(&mut self, node_id: NodeId, cx: &mut Context<Self>) {
+        if !self.view_mode.is_chart() {
+            self.select_node(node_id, cx);
+            return;
+        }
+        let Some(tree) = self.tree.clone() else {
+            return;
+        };
+        if tree.nodes.get(node_id as usize).is_none() {
+            return;
+        }
+        self.hovered = None;
+        self.hover_pos = None;
+        self.detail_hovered = None;
+        self.basket_hovered = None;
+        self.context_menu = None;
+        if chart::is_node_visible(self, node_id) {
+            self.selected = Some(node_id);
+            cx.notify();
+            return;
+        }
+        if node_id == tree.root {
+            self.focus = tree.root;
+            self.record_focus(tree.root);
+            self.clear_selection_for_focus_change();
+        } else {
+            let parent = tree.node(node_id).parent.unwrap_or(tree.root);
+            self.focus = parent;
+            self.record_focus(parent);
+            self.selected = Some(node_id);
+            self.selection_anim = None;
+            self.last_selected = None;
+        }
         cx.notify();
     }
 
@@ -2315,6 +2379,11 @@ impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.selected == Some(self.focus) {
             self.clear_selection_for_focus_change();
+        }
+        if self.detail_children_node != self.selected {
+            self.detail_children_node = self.selected;
+            self.detail_children_expanded = false;
+            self.detail_children_sort = DetailChildSort::Size;
         }
         let viewport = window.viewport_size();
         let show_details = self.selected.is_some() && self.tree.is_some();
