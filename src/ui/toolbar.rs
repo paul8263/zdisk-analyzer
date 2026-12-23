@@ -1,13 +1,39 @@
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, FontWeight, IntoElement, div, px};
+use gpui::{AnyElement, Context, Div, FontWeight, IntoElement, Stateful, div, px, svg};
 
 use crate::app::AppView;
 use crate::scan::ScanMode;
+use crate::ui::icons;
 use crate::ui::{
-    TOOLBAR_H, accent, bg_hover, bg_panel, border, button_base, danger_button, text_muted,
-    text_primary, text_secondary, toggle_button,
+    TOOLBAR_H, accent, bg_hover, bg_panel, bg_panel_alt, border, button_base, danger_button,
+    text_muted, text_primary, text_secondary, toggle_button,
 };
 use crate::viz::ViewMode;
+
+fn nav_button(id: &'static str, icon: &'static [u8], enabled: bool) -> Stateful<Div> {
+    let color = if enabled {
+        text_primary()
+    } else {
+        text_muted()
+    };
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(30.0))
+        .w(px(32.0))
+        .rounded_md()
+        .border_1()
+        .border_color(border())
+        .bg(bg_panel_alt())
+        .text_color(color)
+        .when(enabled, |el| {
+            el.cursor_pointer()
+                .hover(|s| s.bg(bg_hover()).border_color(accent()))
+        })
+        .child(svg().data(icon).size(px(17.0)).text_color(color))
+}
 
 pub fn render_toolbar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let scanning = view.is_scanning();
@@ -69,6 +95,25 @@ pub fn render_toolbar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .child("选择一个磁盘或文件夹开始分析"),
         );
     }
+
+    let can_back = view.can_go_back();
+    let can_forward = view.can_go_forward();
+    let nav_buttons = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .flex_none()
+        .child(
+            nav_button("nav-back", icons::CHEVRON_LEFT, can_back).when(can_back, |el| {
+                el.on_click(cx.listener(|view, _, _, cx| view.go_back(cx)))
+            }),
+        )
+        .child(
+            nav_button("nav-forward", icons::CHEVRON_RIGHT, can_forward).when(can_forward, |el| {
+                el.on_click(cx.listener(|view, _, _, cx| view.go_forward(cx)))
+            }),
+        );
 
     let mft_active = view.scan_mode != ScanMode::Standard;
     let can_rescan = view.last_scan_path.is_some() && !scanning;
@@ -157,6 +202,7 @@ pub fn render_toolbar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 ),
         )
         .child(crumbs)
+        .child(nav_buttons)
         .child(right)
         .into_any_element()
 }

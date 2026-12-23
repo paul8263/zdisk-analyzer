@@ -66,6 +66,8 @@ pub struct AppView {
     pub tree: Option<Arc<Tree>>,
     pub tree_revision: u64,
     pub focus: NodeId,
+    focus_history: Vec<NodeId>,
+    focus_history_index: usize,
     pub hovered: Option<NodeId>,
     /// Node highlighted from the details panel (no chart tooltip).
     pub detail_hovered: Option<NodeId>,
@@ -119,6 +121,8 @@ impl AppView {
             tree: None,
             tree_revision: 0,
             focus: 0,
+            focus_history: Vec::new(),
+            focus_history_index: 0,
             hovered: None,
             detail_hovered: None,
             basket_hovered: None,
@@ -358,6 +362,9 @@ impl AppView {
                 self.tree = Some(Arc::new(tree));
                 self.tree_revision += 1;
                 self.focus = 0;
+                self.focus_history.clear();
+                self.focus_history.push(0);
+                self.focus_history_index = 0;
                 self.hovered = None;
                 self.detail_hovered = None;
                 self.basket_hovered = None;
@@ -440,6 +447,79 @@ impl AppView {
         }
     }
 
+    fn record_focus(&mut self, node_id: NodeId) {
+        if self.focus_history.get(self.focus_history_index) == Some(&node_id) {
+            return;
+        }
+        if let Some(pos) = self.focus_history[..=self.focus_history_index]
+            .iter()
+            .rposition(|&id| id == node_id)
+        {
+            self.focus_history.truncate(pos + 1);
+            self.focus_history_index = pos;
+            return;
+        }
+        self.focus_history.truncate(self.focus_history_index + 1);
+        self.focus_history.push(node_id);
+        self.focus_history_index = self.focus_history.len() - 1;
+    }
+
+    fn find_valid_history(&self, start: isize, step: isize) -> Option<usize> {
+        let tree = self.tree.as_ref()?;
+        let mut index = start;
+        while index >= 0 && (index as usize) < self.focus_history.len() {
+            let id = self.focus_history[index as usize];
+            if tree.nodes.get(id as usize).is_some_and(|n| n.is_dir())
+                && tree.is_ancestor(tree.root, id)
+            {
+                return Some(index as usize);
+            }
+            index += step;
+        }
+        None
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        self.focus_history_index > 0
+            && self
+                .find_valid_history(self.focus_history_index as isize - 1, -1)
+                .is_some()
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.find_valid_history(self.focus_history_index as isize + 1, 1)
+            .is_some()
+    }
+
+    pub fn go_back(&mut self, cx: &mut Context<Self>) {
+        if self.focus_history_index == 0 {
+            return;
+        }
+        let Some(index) = self.find_valid_history(self.focus_history_index as isize - 1, -1) else {
+            return;
+        };
+        let id = self.focus_history[index];
+        self.focus_history_index = index;
+        self.focus = id;
+        self.hovered = None;
+        self.hover_pos = None;
+        self.clear_selection_for_focus_change();
+        cx.notify();
+    }
+
+    pub fn go_forward(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.find_valid_history(self.focus_history_index as isize + 1, 1) else {
+            return;
+        };
+        let id = self.focus_history[index];
+        self.focus_history_index = index;
+        self.focus = id;
+        self.hovered = None;
+        self.hover_pos = None;
+        self.clear_selection_for_focus_change();
+        cx.notify();
+    }
+
     /// Drill into a directory node (breadcrumb, details list, chart click).
     pub fn focus_node(&mut self, node_id: NodeId, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else {
@@ -447,6 +527,7 @@ impl AppView {
         };
         if tree.nodes.get(node_id as usize).is_some_and(|n| n.is_dir()) {
             self.focus = node_id;
+            self.record_focus(node_id);
             self.hovered = None;
             self.clear_selection_for_focus_change();
             cx.notify();
@@ -462,6 +543,7 @@ impl AppView {
         }
         if let Some(parent) = tree.node(self.focus).parent {
             self.focus = parent;
+            self.record_focus(parent);
             self.hovered = None;
             self.clear_selection_for_focus_change();
             cx.notify();
@@ -555,6 +637,7 @@ impl AppView {
                 || event.click_count >= 2);
         if drill {
             self.focus = hit.node_id;
+            self.record_focus(hit.node_id);
             self.hovered = None;
             self.clear_selection_for_focus_change();
         } else {
@@ -581,6 +664,7 @@ impl AppView {
         }
         if is_dir {
             self.focus = node_id;
+            self.record_focus(node_id);
             self.hovered = None;
             self.clear_selection_for_focus_change();
         } else {
@@ -903,6 +987,7 @@ impl AppView {
         match tree.node(node_id).parent {
             Some(parent_id) => {
                 self.focus = parent_id;
+                self.record_focus(parent_id);
                 self.selected = Some(node_id);
                 self.selection_anim = None;
                 self.last_selected = None;
@@ -911,6 +996,7 @@ impl AppView {
                 // The scan root itself is never painted in the chart; show the
                 // root directory without selecting it.
                 self.focus = tree.root;
+                self.record_focus(tree.root);
                 self.clear_selection_for_focus_change();
             }
         }
@@ -1038,8 +1124,11 @@ impl AppView {
         if tree.remove_subtree(node_id).is_none() {
             return;
         }
+        let mut focus_fallback = None;
         if !tree.is_ancestor(tree.root, self.focus) {
-            self.focus = parent_before.unwrap_or(tree.root);
+            let fallback = parent_before.unwrap_or(tree.root);
+            self.focus = fallback;
+            focus_fallback = Some(fallback);
         }
         if self
             .selected
@@ -1065,6 +1154,9 @@ impl AppView {
             .is_some_and(|h| !tree.is_ancestor(tree.root, h))
         {
             self.basket_hovered = None;
+        }
+        if let Some(fallback) = focus_fallback {
+            self.record_focus(fallback);
         }
         self.tree_revision += 1;
         *self.chart_state.borrow_mut() = ChartState::default();
