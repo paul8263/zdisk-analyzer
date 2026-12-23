@@ -99,6 +99,8 @@ pub struct AppView {
     pub details_insights: RefCell<Option<details::InsightsCache>>,
     pub sunburst_anim: Option<chart::SunburstAnim>,
     pub treemap_anim: Option<chart::TreemapAnim>,
+    pub selection_anim: Option<chart::SelectionAnim>,
+    last_selected: Option<NodeId>,
     pub last_scan_path: Option<PathBuf>,
     pub sidebar_expanded: bool,
     pub focus_handle: FocusHandle,
@@ -149,6 +151,8 @@ impl AppView {
             details_insights: RefCell::new(None),
             sunburst_anim: None,
             treemap_anim: None,
+            selection_anim: None,
+            last_selected: None,
             last_scan_path: None,
             // Expanded by default takes too much space; start as a compact rail.
             sidebar_expanded: false,
@@ -357,6 +361,8 @@ impl AppView {
                 *self.chart_state.borrow_mut() = ChartState::default();
                 self.sunburst_anim = None;
                 self.treemap_anim = None;
+                self.selection_anim = None;
+                self.last_selected = None;
                 if let Some(tree) = self.tree.clone() {
                     self.basket.rematch(&tree);
                 }
@@ -1063,6 +1069,14 @@ impl Render for AppView {
             self.hovered = None;
             self.hover_pos = None;
         }
+        if self.last_selected != self.selected {
+            self.selection_anim = Some(chart::SelectionAnim {
+                from: self.last_selected,
+                to: self.selected,
+                start: Instant::now(),
+            });
+            self.last_selected = self.selected;
+        }
         chart::ensure_layout(self, chart_w, chart_h);
         // Drop finished transitions, then request the next frame from the display
         // loop so the animation stays locked to the refresh rate instead of a
@@ -1081,7 +1095,17 @@ impl Render for AppView {
         {
             self.treemap_anim = None;
         }
-        if self.sunburst_anim.is_some() || self.treemap_anim.is_some() {
+        if self
+            .selection_anim
+            .as_ref()
+            .is_some_and(|a| a.start.elapsed() >= chart::SELECTION_ANIM_DURATION)
+        {
+            self.selection_anim = None;
+        }
+        if self.sunburst_anim.is_some()
+            || self.treemap_anim.is_some()
+            || self.selection_anim.is_some()
+        {
             window.request_animation_frame();
         }
 

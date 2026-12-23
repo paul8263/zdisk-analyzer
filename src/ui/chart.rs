@@ -49,6 +49,56 @@ pub struct ChartState {
 
 pub const SUNBURST_ANIM_DURATION: Duration = Duration::from_millis(260);
 pub const TREEMAP_ANIM_DURATION: Duration = Duration::from_millis(260);
+pub const SELECTION_ANIM_DURATION: Duration = Duration::from_millis(220);
+
+/// Active fade between an old and new selection (either side may be `None`).
+#[derive(Clone)]
+pub struct SelectionAnim {
+    pub from: Option<NodeId>,
+    pub to: Option<NodeId>,
+    pub start: Instant,
+}
+
+/// Per-node selection strength derived from `SelectionAnim` (0..=1).
+#[derive(Clone, Copy)]
+struct SelectionVisual {
+    from: Option<NodeId>,
+    to: Option<NodeId>,
+    progress: f32,
+}
+
+impl SelectionVisual {
+    fn none() -> Self {
+        Self {
+            from: None,
+            to: None,
+            progress: 1.0,
+        }
+    }
+
+    fn strength(&self, node_id: NodeId) -> f32 {
+        if self.to == Some(node_id) {
+            self.progress.clamp(0.0, 1.0)
+        } else if self.from == Some(node_id) {
+            (1.0 - self.progress).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Layered rings around a highlighted node: (spread px, ring width px, alpha).
+const GLOW_RINGS: [(f32, f32, f32); 3] = [(12.0, 4.0, 0.14), (8.0, 4.0, 0.24), (4.0, 4.0, 0.40)];
+
+fn mix_color(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let t = t.clamp(0.0, 1.0);
+    Rgba {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
+}
 
 /// Active expand/collapse transition between two sunburst layouts.
 #[derive(Clone)]
@@ -649,7 +699,22 @@ pub fn render_chart(
     let hovered = view.hovered;
     let detail_hovered = view.detail_hovered;
     let highlight = hovered.or(detail_hovered);
-    let selected = view.selected;
+    let selection = if let Some(anim) = &view.selection_anim {
+        let raw = (anim.start.elapsed().as_secs_f32() / SELECTION_ANIM_DURATION.as_secs_f32())
+            .clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - raw).powi(3);
+        SelectionVisual {
+            from: anim.from,
+            to: anim.to,
+            progress: eased,
+        }
+    } else {
+        SelectionVisual {
+            from: None,
+            to: view.selected,
+            progress: 1.0,
+        }
+    };
     let paint_layout = layout.clone();
     let marked = view.marked_nodes.clone();
     let paint_marked = marked.clone();
@@ -705,7 +770,7 @@ pub fn render_chart(
                         *anchor,
                         bounds.origin,
                         highlight,
-                        selected,
+                        selection,
                         paint_hovered_header,
                         Some(&paint_marked),
                         *eased,
@@ -717,7 +782,7 @@ pub fn render_chart(
                         l,
                         bounds.origin,
                         highlight,
-                        selected,
+                        selection,
                         paint_hovered_header,
                         Some(&paint_marked),
                         window,
@@ -731,7 +796,7 @@ pub fn render_chart(
                         to,
                         bounds.origin,
                         highlight,
-                        selected,
+                        selection,
                         Some(&paint_marked),
                         *eased,
                         *direction,
@@ -742,7 +807,7 @@ pub fn render_chart(
                         l,
                         bounds.origin,
                         highlight,
-                        selected,
+                        selection,
                         Some(&paint_marked),
                         window,
                     );
@@ -1114,7 +1179,7 @@ fn paint_treemap(
     layout: &TreemapLayout,
     origin: Point<Pixels>,
     hovered: Option<NodeId>,
-    selected: Option<NodeId>,
+    selection: SelectionVisual,
     hovered_header: Option<NodeId>,
     marked: Option<&HashSet<NodeId>>,
     window: &mut Window,
@@ -1130,7 +1195,7 @@ fn paint_treemap(
         },
         1.0,
         hovered,
-        selected,
+        selection,
         hovered_header,
         marked,
         window,
@@ -1151,7 +1216,7 @@ fn paint_treemap_transition(
     anchor: Option<Rect>,
     origin: Point<Pixels>,
     hovered: Option<NodeId>,
-    selected: Option<NodeId>,
+    selection: SelectionVisual,
     hovered_header: Option<NodeId>,
     marked: Option<&HashSet<NodeId>>,
     t: f32,
@@ -1196,7 +1261,7 @@ fn paint_treemap_transition(
                 full,
                 t,
                 hovered,
-                selected,
+                selection,
                 hovered_header,
                 marked,
                 window,
@@ -1231,7 +1296,7 @@ fn paint_treemap_transition(
             old_dest,
             1.0 - t,
             None,
-            None,
+            SelectionVisual::none(),
             None,
             None,
             window,
@@ -1252,7 +1317,7 @@ fn paint_treemap_transition(
             new_dest,
             t,
             hovered,
-            selected,
+            selection,
             hovered_header,
             marked,
             window,
@@ -1267,7 +1332,7 @@ fn paint_treemap_transition(
                 full,
                 1.0,
                 hovered,
-                selected,
+                selection,
                 hovered_header,
                 marked,
                 window,
@@ -1283,14 +1348,24 @@ fn paint_treemap_transition(
             },
             None => full,
         };
-        paint_treemap_mapped(from, origin, dest, 1.0 - t, None, None, None, None, window);
+        paint_treemap_mapped(
+            from,
+            origin,
+            dest,
+            1.0 - t,
+            None,
+            SelectionVisual::none(),
+            None,
+            None,
+            window,
+        );
         paint_treemap_mapped(
             to,
             origin,
             full,
             t,
             hovered,
-            selected,
+            selection,
             hovered_header,
             marked,
             window,
@@ -1307,7 +1382,7 @@ fn paint_treemap_mapped(
     dest: Rect,
     alpha: f32,
     hovered: Option<NodeId>,
-    selected: Option<NodeId>,
+    selection: SelectionVisual,
     hovered_header: Option<NodeId>,
     marked: Option<&HashSet<NodeId>>,
     window: &mut Window,
@@ -1333,9 +1408,16 @@ fn paint_treemap_mapped(
             origin: point(origin.x + px(x), origin.y + px(y)),
             size: size(px(w), px(h)),
         };
+        let sel = selection.strength(r.node_id);
+        let hover = if hovered == Some(r.node_id) || hovered_header == Some(r.node_id) {
+            1.0
+        } else {
+            0.0
+        };
+        let boost = sel.max(hover);
         let mut color = r.color;
-        if hovered == Some(r.node_id) || selected == Some(r.node_id) {
-            color = palette::hover_color(color);
+        if boost > 0.0 {
+            color = mix_color(color, palette::hover_color(color), boost);
         }
         window.paint_quad(quad(
             bounds,
@@ -1371,28 +1453,67 @@ fn paint_treemap_mapped(
                 BorderStyle::Solid,
             ));
         }
-        if selected == Some(r.node_id) {
-            let outline: Hsla = with_alpha(accent(), 0.95 * alpha).into();
+    }
+
+    // Highlights are painted in a second pass so glow rings sit on top of
+    // neighboring tiles instead of being covered by them.
+    for r in &layout.rects {
+        let sel = selection.strength(r.node_id);
+        let hover = if hovered == Some(r.node_id) || hovered_header == Some(r.node_id) {
+            1.0
+        } else {
+            0.0
+        };
+        if sel <= 0.001 && hover <= 0.0 {
+            continue;
+        }
+        let x = dest.x + r.x * scale_x;
+        let y = dest.y + r.y * scale_y;
+        let w = r.w * scale_x;
+        let h = r.h * scale_y;
+        let bounds = Bounds {
+            origin: point(origin.x + px(x), origin.y + px(y)),
+            size: size(px(w), px(h)),
+        };
+        let glow_strength = sel.max(hover * 0.75);
+        let glow_color = if sel > 0.01 {
+            accent_hover()
+        } else {
+            rgb(0xf4f6fa)
+        };
+        for &(spread, ring_width, alpha_factor) in &GLOW_RINGS {
+            let spread = spread * (0.6 + 0.4 * glow_strength);
+            let ring_bounds = Bounds {
+                origin: point(origin.x + px(x - spread), origin.y + px(y - spread)),
+                size: size(px(w + spread * 2.0), px(h + spread * 2.0)),
+            };
+            let ring_alpha = alpha_factor * glow_strength * alpha;
+            let ring_color: Hsla = with_alpha(glow_color, ring_alpha).into();
             window.paint_quad(quad(
-                bounds,
+                ring_bounds,
                 px(0.0),
                 with_alpha(bg_chart(), 0.0),
-                px(2.0),
-                outline,
+                px(ring_width.min(spread)),
+                ring_color,
                 BorderStyle::Solid,
             ));
         }
-        if hovered_header == Some(r.node_id) {
-            let outline: Hsla = with_alpha(rgb(0xf4f6fa), 0.95 * alpha).into();
-            window.paint_quad(quad(
-                bounds,
-                px(0.0),
-                with_alpha(bg_chart(), 0.0),
-                px(2.0),
-                outline,
-                BorderStyle::Solid,
-            ));
-        }
+        let border_w = 2.5 * sel.max(hover) + 1.5 * sel;
+        let border_alpha = (0.85 * hover).max(sel) * alpha;
+        let light = if sel > 0.01 {
+            accent_hover()
+        } else {
+            rgb(0xf4f6fa)
+        };
+        let outline: Hsla = with_alpha(light, border_alpha).into();
+        window.paint_quad(quad(
+            bounds,
+            px(0.0),
+            with_alpha(bg_chart(), 0.0),
+            px(border_w),
+            outline,
+            BorderStyle::Solid,
+        ));
     }
 }
 
@@ -1400,7 +1521,7 @@ fn paint_sunburst(
     layout: &SunburstLayout,
     origin: Point<Pixels>,
     hovered: Option<NodeId>,
-    selected: Option<NodeId>,
+    selection: SelectionVisual,
     marked: Option<&HashSet<NodeId>>,
     window: &mut Window,
 ) {
@@ -1413,7 +1534,7 @@ fn paint_sunburst(
         layout.center_x,
         layout.center_y,
         hovered,
-        selected,
+        selection,
         marked,
         1.0,
         0.0,
@@ -1431,7 +1552,7 @@ fn paint_sunburst_transition(
     to: &SunburstLayout,
     origin: Point<Pixels>,
     hovered: Option<NodeId>,
-    selected: Option<NodeId>,
+    selection: SelectionVisual,
     marked: Option<&HashSet<NodeId>>,
     t: f32,
     direction: f32,
@@ -1453,7 +1574,7 @@ fn paint_sunburst_transition(
             to.center_x,
             to.center_y,
             None,
-            None,
+            SelectionVisual::none(),
             None,
             (1.0 + 0.35 * t) * radius_scale,
             -rotation * t,
@@ -1466,7 +1587,7 @@ fn paint_sunburst_transition(
             to.center_x,
             to.center_y,
             hovered,
-            selected,
+            selection,
             marked,
             0.55 + 0.45 * t,
             rotation * (1.0 - t),
@@ -1481,7 +1602,7 @@ fn paint_sunburst_transition(
             to.center_x,
             to.center_y,
             None,
-            None,
+            SelectionVisual::none(),
             None,
             (1.0 - 0.45 * t) * radius_scale,
             rotation * t,
@@ -1494,7 +1615,7 @@ fn paint_sunburst_transition(
             to.center_x,
             to.center_y,
             hovered,
-            selected,
+            selection,
             marked,
             1.35 - 0.35 * t,
             -rotation * (1.0 - t),
@@ -1511,7 +1632,7 @@ fn paint_sunburst_layer(
     center_x: f32,
     center_y: f32,
     hovered: Option<NodeId>,
-    selected: Option<NodeId>,
+    selection: SelectionVisual,
     marked: Option<&HashSet<NodeId>>,
     scale: f32,
     rotation: f32,
@@ -1549,18 +1670,74 @@ fn paint_sunburst_layer(
         let Some(path) = sector_path(cx, cy, r0, r1, a0, a1) else {
             continue;
         };
+        let sel = selection.strength(sector.node_id);
+        let hover = if hovered == Some(sector.node_id) {
+            1.0
+        } else {
+            0.0
+        };
+        let boost = sel.max(hover);
         let mut color = sector.color;
-        if hovered == Some(sector.node_id) || selected == Some(sector.node_id) {
-            color = palette::hover_color(color);
+        if boost > 0.0 {
+            color = mix_color(color, palette::hover_color(color), boost);
         }
         window.paint_path(path, with_alpha(color, alpha));
         if marked.is_some_and(|set| set.contains(&sector.node_id)) {
             if let Some(overlay) = sector_path(cx, cy, r0, r1, a0, a1) {
                 window.paint_path(overlay, with_alpha(danger(), 0.30 * alpha));
             }
-            if let Some(outline) = sector_outline_path(cx, cy, r0, r1, a0, a1) {
+            if let Some(outline) = sector_outline_path(cx, cy, r0, r1, a0, a1, 2.0) {
                 window.paint_path(outline, with_alpha(danger(), 0.95 * alpha));
             }
+        }
+    }
+
+    // Glow and border pass, drawn after all sectors so the halo stays visible.
+    for sector in &layout.sectors {
+        let sel = selection.strength(sector.node_id);
+        let hover = if hovered == Some(sector.node_id) {
+            1.0
+        } else {
+            0.0
+        };
+        if sel <= 0.001 && hover <= 0.0 {
+            continue;
+        }
+        let r0 = sector.r0 * scale;
+        let r1 = sector.r1 * scale;
+        let a0 = sector.a0 + rotation;
+        let a1 = sector.a1 + rotation;
+        let sweep = (a1 - a0).max(0.0);
+        let mid_r = ((r0 + r1) * 0.5).max(1.0);
+        let glow_strength = sel.max(hover * 0.75);
+        let glow_color = if sel > 0.01 {
+            accent_hover()
+        } else {
+            rgb(0xf4f6fa)
+        };
+        for &(spread, ring_width, alpha_factor) in &GLOW_RINGS {
+            let spread = spread * (0.6 + 0.4 * glow_strength);
+            let pad = ((spread * 0.6) / mid_r)
+                .min(sweep * 0.25)
+                .min(((TAU - sweep) * 0.5).max(0.0));
+            let gr0 = (r0 - spread).max(layout.center_radius * scale);
+            let gr1 = r1 + spread;
+            let ring_alpha = alpha_factor * glow_strength * alpha;
+            if let Some(ring) =
+                sector_outline_path(cx, cy, gr0, gr1, a0 - pad, a1 + pad, ring_width.min(spread))
+            {
+                window.paint_path(ring, with_alpha(glow_color, ring_alpha));
+            }
+        }
+        let border_w = 2.5 * sel.max(hover) + 1.5 * sel;
+        let border_alpha = (0.85 * hover).max(sel) * alpha;
+        let light = if sel > 0.01 {
+            accent_hover()
+        } else {
+            rgb(0xf4f6fa)
+        };
+        if let Some(outline) = sector_outline_path(cx, cy, r0, r1, a0, a1, border_w) {
+            window.paint_path(outline, with_alpha(light, border_alpha));
         }
     }
 }
@@ -1582,8 +1759,16 @@ fn sector_path(cx: f32, cy: f32, r0: f32, r1: f32, a0: f32, a1: f32) -> Option<P
 }
 
 /// Build a stroked annular sector outline in window coordinates.
-fn sector_outline_path(cx: f32, cy: f32, r0: f32, r1: f32, a0: f32, a1: f32) -> Option<Path> {
-    let mut builder = PathBuilder::stroke(px(2.0));
+fn sector_outline_path(
+    cx: f32,
+    cy: f32,
+    r0: f32,
+    r1: f32,
+    a0: f32,
+    a1: f32,
+    width: f32,
+) -> Option<Path> {
+    let mut builder = PathBuilder::stroke(px(width.max(0.5)));
     if !build_sector_path(&mut builder, cx, cy, r0, r1, a0, a1) {
         return None;
     }
