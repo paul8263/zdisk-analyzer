@@ -57,7 +57,21 @@ pub struct InsightsCache {
     insights: DirectoryInsights,
 }
 
-fn compute_insights(tree: &Tree, root: NodeId) -> DirectoryInsights {
+impl InsightsCache {
+    pub fn new(revision: u64, node_id: NodeId, insights: DirectoryInsights) -> Self {
+        Self {
+            revision,
+            node_id,
+            insights,
+        }
+    }
+
+    pub fn matches(&self, revision: u64, node_id: NodeId) -> bool {
+        self.revision == revision && self.node_id == node_id
+    }
+}
+
+pub fn compute_insights(tree: &Tree, root: NodeId) -> DirectoryInsights {
     let mut by_ext: HashMap<String, (u64, u32)> = HashMap::new();
     let mut largest: Vec<(NodeId, u64)> = Vec::new();
     let mut stack = vec![root];
@@ -106,19 +120,11 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let marked_parent = view.marked_parent(node_id);
 
     let insights = if node.is_dir() && !node.children.is_empty() {
-        let mut cache = view.details_insights.borrow_mut();
-        let stale = !matches!(
-            cache.as_ref(),
-            Some(c) if c.revision == view.tree_revision && c.node_id == node_id
-        );
-        if stale {
-            *cache = Some(InsightsCache {
-                revision: view.tree_revision,
-                node_id,
-                insights: compute_insights(tree, node_id),
-            });
-        }
-        cache.as_ref().map(|c| c.insights.clone())
+        let cache = view.details_insights.borrow();
+        cache
+            .as_ref()
+            .filter(|c| c.revision == view.tree_revision && c.node_id == node_id)
+            .map(|c| c.insights.clone())
     } else {
         None
     };
@@ -451,6 +457,18 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
             list = list.child(item);
         }
         body = body.child(list);
+    }
+
+    if node.is_dir() && !node.children.is_empty() && insights.is_none() {
+        body = body
+            .child(div().h(px(1.0)).w_full().bg(border()).flex_none())
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(text_muted())
+                    .flex_none()
+                    .child("正在统计文件类型与最大文件…"),
+            );
     }
 
     if let Some(insights) = &insights {

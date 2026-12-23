@@ -87,7 +87,7 @@ pub struct AppView {
     pub basket_height: f32,
     pub basket_highlight: Option<String>,
     basket_resize: Option<BasketResize>,
-    pub marked_nodes: HashSet<NodeId>,
+    pub marked_nodes: Rc<HashSet<NodeId>>,
     pub confirm_delete_all: bool,
     pub show_about: bool,
     pub relaunching: bool,
@@ -103,6 +103,7 @@ pub struct AppView {
     scan_id: u64,
     pub chart_state: Rc<RefCell<ChartState>>,
     pub details_insights: RefCell<Option<details::InsightsCache>>,
+    details_pending: RefCell<Option<(u64, NodeId)>>,
     pub sunburst_anim: Option<chart::SunburstAnim>,
     pub treemap_anim: Option<chart::TreemapAnim>,
     pub selection_anim: Option<chart::SelectionAnim>,
@@ -144,7 +145,7 @@ impl AppView {
             basket_height: BASKET_H,
             basket_highlight: None,
             basket_resize: None,
-            marked_nodes: HashSet::new(),
+            marked_nodes: Rc::new(HashSet::new()),
             confirm_delete_all: false,
             show_about: false,
             relaunching: false,
@@ -160,6 +161,7 @@ impl AppView {
             scan_id: 0,
             chart_state: Rc::new(RefCell::new(ChartState::default())),
             details_insights: RefCell::new(None),
+            details_pending: RefCell::new(None),
             sunburst_anim: None,
             treemap_anim: None,
             selection_anim: None,
@@ -702,6 +704,65 @@ impl AppView {
         self.show_toast("已复制路径", false, cx);
     }
 
+    fn ensure_details_insights(&mut self, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else {
+            *self.details_insights.borrow_mut() = None;
+            *self.details_pending.borrow_mut() = None;
+            return;
+        };
+        let Some(node_id) = self.selected else {
+            *self.details_pending.borrow_mut() = None;
+            return;
+        };
+        let Some(node) = tree.nodes.get(node_id as usize) else {
+            *self.details_pending.borrow_mut() = None;
+            return;
+        };
+        if !node.is_dir() || node.children.is_empty() {
+            *self.details_pending.borrow_mut() = None;
+            return;
+        }
+        let revision = self.tree_revision;
+        if matches!(
+            self.details_insights.borrow().as_ref(),
+            Some(cache) if cache.matches(revision, node_id)
+        ) {
+            *self.details_pending.borrow_mut() = None;
+            return;
+        }
+        if matches!(
+            *self.details_pending.borrow(),
+            Some((pending_revision, pending_node))
+                if pending_revision == revision && pending_node == node_id
+        ) {
+            return;
+        }
+        *self.details_pending.borrow_mut() = Some((revision, node_id));
+        let (tx, rx) = flume::bounded(1);
+        std::thread::spawn(move || {
+            let insights = details::compute_insights(&tree, node_id);
+            let _ = tx.send(insights);
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(insights) = rx.recv_async().await {
+                let _ = this.update(cx, |view, cx| {
+                    if view.tree_revision == revision && view.selected == Some(node_id) {
+                        *view.details_insights.borrow_mut() =
+                            Some(details::InsightsCache::new(revision, node_id, insights));
+                        *view.details_pending.borrow_mut() = None;
+                        cx.notify();
+                    } else {
+                        let mut pending = view.details_pending.borrow_mut();
+                        if *pending == Some((revision, node_id)) {
+                            *pending = None;
+                        }
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     pub fn open_about(&mut self, cx: &mut Context<Self>) {
         if !self.show_about {
             self.show_about = true;
@@ -786,12 +847,13 @@ impl AppView {
     }
 
     fn rebuild_marked_nodes(&mut self) {
-        self.marked_nodes = self
-            .basket
-            .items()
-            .iter()
-            .filter_map(|item| item.node_id)
-            .collect();
+        self.marked_nodes = Rc::new(
+            self.basket
+                .items()
+                .iter()
+                .filter_map(|item| item.node_id)
+                .collect(),
+        );
     }
 
     /// Marked node at or above `node_id` (including itself).
@@ -864,10 +926,10 @@ impl AppView {
             } => {
                 for removed in &removed_descendants {
                     if let Some(nid) = removed.node_id {
-                        self.marked_nodes.remove(&nid);
+                        Rc::make_mut(&mut self.marked_nodes).remove(&nid);
                     }
                 }
-                self.marked_nodes.insert(node_id);
+                Rc::make_mut(&mut self.marked_nodes).insert(node_id);
                 self.basket_open = true;
                 self.hovered = None;
                 self.hover_pos = None;
@@ -928,7 +990,7 @@ impl AppView {
         }
         if let Some(item) = self.basket.unmark_key(key) {
             if let Some(nid) = item.node_id {
-                self.marked_nodes.remove(&nid);
+                Rc::make_mut(&mut self.marked_nodes).remove(&nid);
                 if self.basket_hovered == Some(nid) {
                     self.basket_hovered = None;
                 }
@@ -947,7 +1009,7 @@ impl AppView {
         }
         if let Some(item) = self.basket.remove_index(index) {
             if let Some(nid) = item.node_id {
-                self.marked_nodes.remove(&nid);
+                Rc::make_mut(&mut self.marked_nodes).remove(&nid);
                 if self.basket_hovered == Some(nid) {
                     self.basket_hovered = None;
                 }
@@ -964,7 +1026,7 @@ impl AppView {
             return;
         }
         self.basket.clear();
-        self.marked_nodes.clear();
+        Rc::make_mut(&mut self.marked_nodes).clear();
         self.basket_hovered = None;
         self.basket_open = false;
         cx.notify();
@@ -1100,7 +1162,7 @@ impl AppView {
                     self.delete_bytes += item.size;
                     self.basket.unmark_key(&key);
                     if let Some(nid) = item.node_id {
-                        self.marked_nodes.remove(&nid);
+                        Rc::make_mut(&mut self.marked_nodes).remove(&nid);
                         self.remove_deleted_node(nid);
                     }
                 } else {
@@ -1294,6 +1356,7 @@ impl Render for AppView {
             });
             self.last_selected = self.selected;
         }
+        self.ensure_details_insights(cx);
         chart::ensure_layout(self, chart_w, chart_h);
         // Drop finished transitions, then request the next frame from the display
         // loop so the animation stays locked to the refresh rate instead of a

@@ -53,10 +53,24 @@ fn scan_dir(dir: &Path, name: String, ctx: &ScanContext) -> RawNode {
         }
     }
 
-    raw.children = entries
-        .into_par_iter()
-        .map(|entry| scan_entry(entry, ctx))
-        .collect();
+    // Avoid rayon scheduling overhead for small leaf directories, while
+    // keeping parallelism when small directories contain subdirectories with
+    // potentially large subtrees.
+    let should_parallelize = entries.len() >= 8
+        || entries
+            .iter()
+            .any(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
+    raw.children = if should_parallelize {
+        entries
+            .into_par_iter()
+            .map(|entry| scan_entry(entry, ctx))
+            .collect()
+    } else {
+        entries
+            .into_iter()
+            .map(|entry| scan_entry(entry, ctx))
+            .collect()
+    };
     raw
 }
 

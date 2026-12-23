@@ -45,6 +45,8 @@ pub enum ChartLayout {
 pub struct ChartState {
     pub layout: Option<ChartLayout>,
     pub key: Option<ChartKey>,
+    sunburst_paths: Option<Rc<SunburstPathCache>>,
+    hatch_cache: Option<Rc<HatchCache>>,
 }
 
 pub const SUNBURST_ANIM_DURATION: Duration = Duration::from_millis(260);
@@ -110,6 +112,56 @@ fn mix_color(a: Rgba, b: Rgba, t: f32) -> Rgba {
     }
 }
 
+#[derive(Clone)]
+struct HatchPair {
+    dark: Path,
+    bright: Path,
+}
+
+#[derive(Clone)]
+struct HatchCache {
+    origin_x: f32,
+    origin_y: f32,
+    marked: Rc<HashSet<NodeId>>,
+    treemap: Vec<(NodeId, HatchPair)>,
+    sunburst: Vec<(NodeId, HatchPair)>,
+}
+
+impl HatchCache {
+    fn treemap_paths(&self) -> &[(NodeId, HatchPair)] {
+        &self.treemap
+    }
+
+    fn sunburst_paths(&self) -> &[(NodeId, HatchPair)] {
+        &self.sunburst
+    }
+}
+
+#[derive(Clone)]
+struct SunburstPathCache {
+    origin_x: f32,
+    origin_y: f32,
+    paths: Vec<Option<Path>>,
+}
+
+fn find_hatch(paths: &[(NodeId, HatchPair)], node_id: NodeId) -> Option<&HatchPair> {
+    paths
+        .iter()
+        .find(|(id, _)| *id == node_id)
+        .map(|(_, pair)| pair)
+}
+
+fn paint_hatch_pair(window: &mut Window, pair: &HatchPair, alpha: f32) {
+    window.paint_path(
+        pair.dark.clone(),
+        with_alpha(rgb(HATCH_SHADOW), 0.55 * alpha),
+    );
+    window.paint_path(
+        pair.bright.clone(),
+        with_alpha(rgb(HATCH_COLOR), 0.85 * alpha),
+    );
+}
+
 fn push_unique(pts: &mut [(f32, f32); 4], count: &mut usize, point: (f32, f32)) {
     if *count < 4
         && !pts[..*count]
@@ -121,18 +173,16 @@ fn push_unique(pts: &mut [(f32, f32); 4], count: &mut usize, point: (f32, f32)) 
     }
 }
 
-/// Diagonal red hatch clipped to a rectangle (treemap tiles).
-fn paint_hatch_rect(
-    window: &mut Window,
+/// Build the diagonal hatch paths clipped to a rectangle (treemap tile).
+fn build_hatch_rect_paths(
     origin: Point<Pixels>,
     x: f32,
     y: f32,
     w: f32,
     h: f32,
-    alpha: f32,
-) {
-    if w < 16.0 || h < 16.0 || alpha <= 0.01 {
-        return;
+) -> Option<HatchPair> {
+    if w < 16.0 || h < 16.0 {
+        return None;
     }
     let x0 = x;
     let y0 = y;
@@ -173,17 +223,196 @@ fn paint_hatch_rect(
             any = true;
         }
     }
-    if any {
-        if let Ok(path) = dark.build() {
-            window.paint_path(path, with_alpha(rgb(HATCH_SHADOW), 0.55 * alpha));
-        }
-        if let Ok(path) = bright.build() {
-            window.paint_path(path, with_alpha(rgb(HATCH_COLOR), 0.85 * alpha));
-        }
+    if !any {
+        return None;
+    }
+    Some(HatchPair {
+        dark: dark.build().ok()?,
+        bright: bright.build().ok()?,
+    })
+}
+
+fn paint_hatch_rect(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    alpha: f32,
+) {
+    if alpha <= 0.01 {
+        return;
+    }
+    if let Some(pair) = build_hatch_rect_paths(origin, x, y, w, h) {
+        paint_hatch_pair(window, &pair, alpha);
     }
 }
 
-/// Diagonal red hatch clipped to an annular sector (sunburst).
+fn clip_ge(t0: &mut f32, t1: &mut f32, a: f32, b: f32) -> bool {
+    if b.abs() < 1e-6 {
+        return a >= 0.0;
+    }
+    let root = -a / b;
+    if b > 0.0 {
+        if root > *t0 {
+            *t0 = root;
+        }
+    } else if root < *t1 {
+        *t1 = root;
+    }
+    *t0 <= *t1
+}
+
+/// Clip a line segment `foot + t * (1, 1) / sqrt(2)` to a convex wedge of at
+/// most 180 degrees.
+#[allow(clippy::too_many_arguments)]
+fn clip_line_to_wedge(
+    t0: f32,
+    t1: f32,
+    fx: f32,
+    fy: f32,
+    cx: f32,
+    cy: f32,
+    inv_sqrt2: f32,
+    a0: f32,
+    a1: f32,
+) -> Option<(f32, f32)> {
+    let vx = fx - cx;
+    let vy = fy - cy;
+    let u0x = a0.cos();
+    let u0y = a0.sin();
+    let u1x = a1.cos();
+    let u1y = a1.sin();
+    let mut lo = t0;
+    let mut hi = t1;
+    // cross(u0, v) >= 0
+    if !clip_ge(
+        &mut lo,
+        &mut hi,
+        u0x * vy - u0y * vx,
+        inv_sqrt2 * (u0x - u0y),
+    ) {
+        return None;
+    }
+    // cross(u1, v) <= 0
+    if !clip_ge(
+        &mut lo,
+        &mut hi,
+        -(u1x * vy - u1y * vx),
+        -inv_sqrt2 * (u1x - u1y),
+    ) {
+        return None;
+    }
+    Some((lo, hi))
+}
+
+fn append_hatch_segment(
+    dark: &mut PathBuilder,
+    bright: &mut PathBuilder,
+    fx: f32,
+    fy: f32,
+    inv_sqrt2: f32,
+    t0: f32,
+    t1: f32,
+) {
+    let p0 = point(px(fx + t0 * inv_sqrt2), px(fy + t0 * inv_sqrt2));
+    let p1 = point(px(fx + t1 * inv_sqrt2), px(fy + t1 * inv_sqrt2));
+    dark.move_to(p0);
+    dark.line_to(p1);
+    bright.move_to(p0);
+    bright.line_to(p1);
+}
+
+/// Build the diagonal hatch paths clipped to an annular sector (sunburst).
+#[allow(clippy::too_many_arguments)]
+fn build_hatch_sector_paths(
+    cx: f32,
+    cy: f32,
+    r0: f32,
+    r1: f32,
+    a0: f32,
+    a1: f32,
+) -> Option<HatchPair> {
+    let sweep = a1 - a0;
+    let mid_r = (r0 + r1) * 0.5;
+    if sweep <= 1e-4 || r1 - r0 < 16.0 || sweep * mid_r < 20.0 {
+        return None;
+    }
+    let inv_sqrt2 = std::f32::consts::FRAC_1_SQRT_2;
+    let c_min = (cx - r1) - (cy + r1);
+    let c_max = (cx + r1) - (cy - r1);
+    let start = (c_min / HATCH_SPACING).floor() as i32;
+    let end = (c_max / HATCH_SPACING).ceil() as i32;
+    let full = sweep >= TAU - 1e-4;
+    let mut wedge_storage = [(a0, a1); 2];
+    let wedge_count = if full {
+        0
+    } else if sweep > PI {
+        wedge_storage[0] = (a0, a0 + PI);
+        wedge_storage[1] = (a0 + PI, a1);
+        2
+    } else {
+        1
+    };
+    let mut dark = PathBuilder::stroke(px(3.0));
+    let mut bright = PathBuilder::stroke(px(1.6));
+    let mut any = false;
+    for i in start..=end {
+        let c = i as f32 * HATCH_SPACING;
+        let delta = (cx - cy - c) * 0.5;
+        let dist = delta.abs() * std::f32::consts::SQRT_2;
+        if dist >= r1 {
+            continue;
+        }
+        let half1 = (r1 * r1 - dist * dist).sqrt();
+        let fx = cx - delta;
+        let fy = cy + delta;
+        let mut intervals = [(0.0f32, 0.0f32); 2];
+        let mut interval_count = 0usize;
+        if r0 <= 0.0 || dist >= r0 {
+            intervals[0] = (-half1, half1);
+            interval_count = 1;
+        } else {
+            let half0 = (r0 * r0 - dist * dist).sqrt();
+            if -half0 > -half1 + 0.5 {
+                intervals[interval_count] = (-half1, -half0);
+                interval_count += 1;
+            }
+            if half1 > half0 + 0.5 {
+                intervals[interval_count] = (half0, half1);
+                interval_count += 1;
+            }
+        }
+        for &(ta, tb) in &intervals[..interval_count] {
+            if full {
+                if tb - ta >= 1.0 {
+                    append_hatch_segment(&mut dark, &mut bright, fx, fy, inv_sqrt2, ta, tb);
+                    any = true;
+                }
+            } else {
+                for &(wa0, wa1) in &wedge_storage[..wedge_count] {
+                    if let Some((lo, hi)) =
+                        clip_line_to_wedge(ta, tb, fx, fy, cx, cy, inv_sqrt2, wa0, wa1)
+                        && hi - lo >= 1.0
+                    {
+                        append_hatch_segment(&mut dark, &mut bright, fx, fy, inv_sqrt2, lo, hi);
+                        any = true;
+                    }
+                }
+            }
+        }
+    }
+    if !any {
+        return None;
+    }
+    Some(HatchPair {
+        dark: dark.build().ok()?,
+        bright: bright.build().ok()?,
+    })
+}
+
+/// Paint the diagonal hatch clipped to an annular sector (sunburst).
 #[allow(clippy::too_many_arguments)]
 fn paint_hatch_sector(
     window: &mut Window,
@@ -195,96 +424,62 @@ fn paint_hatch_sector(
     a1: f32,
     alpha: f32,
 ) {
-    let sweep = a1 - a0;
-    let mid_r = (r0 + r1) * 0.5;
-    if sweep <= 1e-4 || r1 - r0 < 16.0 || sweep * mid_r < 20.0 || alpha <= 0.01 {
+    if alpha <= 0.01 {
         return;
     }
-    let inv_sqrt2 = std::f32::consts::FRAC_1_SQRT_2;
-    let c_min = (cx - r1) - (cy + r1);
-    let c_max = (cx + r1) - (cy - r1);
-    let start = (c_min / HATCH_SPACING).floor() as i32;
-    let end = (c_max / HATCH_SPACING).ceil() as i32;
-    let full = sweep >= TAU - 1e-4;
-    let sample_step = 2.5;
-    let mut dark = PathBuilder::stroke(px(3.0));
-    let mut bright = PathBuilder::stroke(px(1.6));
-    let mut any = false;
-    for i in start..=end {
-        let c = i as f32 * HATCH_SPACING;
-        let delta = (cx - cy - c) * 0.5;
-        let dist = delta.abs() * std::f32::consts::SQRT_2;
-        if dist >= r1 {
-            continue;
-        }
-        let half = (r1 * r1 - dist * dist).sqrt();
-        let fx = cx - delta;
-        let fy = cy + delta;
-        let t_start = -half;
-        let t_end = half;
-        let mut run_start: Option<f32> = None;
-        let mut t = t_start;
-        loop {
-            let sx = fx + t * inv_sqrt2;
-            let sy = fy + t * inv_sqrt2;
-            let dx = sx - cx;
-            let dy = sy - cy;
-            let r = (dx * dx + dy * dy).sqrt();
-            let inside = if r >= r0 && r <= r1 + 0.05 {
-                if full {
-                    true
-                } else {
-                    let mut rel = dy.atan2(dx) - a0;
-                    while rel < 0.0 {
-                        rel += TAU;
-                    }
-                    while rel >= TAU {
-                        rel -= TAU;
-                    }
-                    rel <= sweep + 1e-4
+    if let Some(pair) = build_hatch_sector_paths(cx, cy, r0, r1, a0, a1) {
+        paint_hatch_pair(window, &pair, alpha);
+    }
+}
+
+fn build_hatch_cache(
+    layout: &ChartLayout,
+    origin_x: f32,
+    origin_y: f32,
+    marked: Rc<HashSet<NodeId>>,
+) -> HatchCache {
+    let mut treemap = Vec::new();
+    let mut sunburst = Vec::new();
+    match layout {
+        ChartLayout::Treemap(l) => {
+            let origin = point(px(origin_x), px(origin_y));
+            for rect in &l.rects {
+                if !marked.contains(&rect.node_id) {
+                    continue;
                 }
-            } else {
-                false
-            };
-            if inside {
-                if run_start.is_none() {
-                    run_start = Some(t);
+                let header = rect.header_height();
+                if let Some(pair) = build_hatch_rect_paths(
+                    origin,
+                    rect.x,
+                    rect.y + header,
+                    rect.w,
+                    (rect.h - header).max(0.0),
+                ) {
+                    treemap.push((rect.node_id, pair));
                 }
-            } else if let Some(rs) = run_start.take()
-                && t - rs >= 2.0
-            {
-                let p0 = point(px(fx + rs * inv_sqrt2), px(fy + rs * inv_sqrt2));
-                let p1 = point(px(fx + t * inv_sqrt2), px(fy + t * inv_sqrt2));
-                dark.move_to(p0);
-                dark.line_to(p1);
-                bright.move_to(p0);
-                bright.line_to(p1);
-                any = true;
             }
-            if t >= t_end {
-                break;
-            }
-            t = (t + sample_step).min(t_end);
         }
-        if let Some(rs) = run_start
-            && t_end - rs >= 2.0
-        {
-            let p0 = point(px(fx + rs * inv_sqrt2), px(fy + rs * inv_sqrt2));
-            let p1 = point(px(fx + t_end * inv_sqrt2), px(fy + t_end * inv_sqrt2));
-            dark.move_to(p0);
-            dark.line_to(p1);
-            bright.move_to(p0);
-            bright.line_to(p1);
-            any = true;
+        ChartLayout::Sunburst(l) => {
+            let cx = origin_x + l.center_x;
+            let cy = origin_y + l.center_y;
+            for sector in &l.sectors {
+                if !marked.contains(&sector.node_id) {
+                    continue;
+                }
+                if let Some(pair) =
+                    build_hatch_sector_paths(cx, cy, sector.r0, sector.r1, sector.a0, sector.a1)
+                {
+                    sunburst.push((sector.node_id, pair));
+                }
+            }
         }
     }
-    if any {
-        if let Ok(path) = dark.build() {
-            window.paint_path(path, with_alpha(rgb(HATCH_SHADOW), 0.55 * alpha));
-        }
-        if let Ok(path) = bright.build() {
-            window.paint_path(path, with_alpha(rgb(HATCH_COLOR), 0.85 * alpha));
-        }
+    HatchCache {
+        origin_x,
+        origin_y,
+        marked,
+        treemap,
+        sunburst,
     }
 }
 
@@ -319,6 +514,8 @@ pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) {
         let mut state = view.chart_state.borrow_mut();
         state.layout = None;
         state.key = None;
+        state.sunburst_paths = None;
+        state.hatch_cache = None;
         drop(state);
         view.sunburst_anim = None;
         view.treemap_anim = None;
@@ -404,6 +601,8 @@ pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) {
     let mut state = view.chart_state.borrow_mut();
     state.layout = Some(layout);
     state.key = Some(key);
+    state.sunburst_paths = None;
+    state.hatch_cache = None;
 }
 
 fn local_point(view: &AppView, position: Point<Pixels>) -> (f32, f32) {
@@ -964,6 +1163,57 @@ pub fn render_chart(
             ChartLayout::Sunburst(l) => l.sectors.is_empty(),
         });
     let show_empty_state = view.tree.is_none() || tree_empty;
+    let origin_x = view.sidebar_width();
+    let origin_y = TOOLBAR_H;
+    let (sunburst_paths, hatch_cache) = if chart_animating || show_empty_state {
+        (None, None)
+    } else if let Some(layout) = layout.as_ref() {
+        let mut state = view.chart_state.borrow_mut();
+        if view.view_mode == ViewMode::Sunburst
+            && !matches!(
+                state.sunburst_paths.as_ref(),
+                Some(cache) if cache.origin_x == origin_x && cache.origin_y == origin_y
+            )
+            && let ChartLayout::Sunburst(l) = layout
+        {
+            let cx0 = origin_x + l.center_x;
+            let cy0 = origin_y + l.center_y;
+            let paths = l
+                .sectors
+                .iter()
+                .map(|sector| sector_path(cx0, cy0, sector.r0, sector.r1, sector.a0, sector.a1))
+                .collect();
+            state.sunburst_paths = Some(Rc::new(SunburstPathCache {
+                origin_x,
+                origin_y,
+                paths,
+            }));
+        }
+        let hatch_stale = !matches!(
+            state.hatch_cache.as_ref(),
+            Some(cache) if cache.origin_x == origin_x
+                && cache.origin_y == origin_y
+                && Rc::ptr_eq(&cache.marked, &marked)
+        );
+        if hatch_stale {
+            state.hatch_cache = Some(Rc::new(build_hatch_cache(
+                layout,
+                origin_x,
+                origin_y,
+                marked.clone(),
+            )));
+        }
+        let paths = if view.view_mode == ViewMode::Sunburst {
+            state.sunburst_paths.clone()
+        } else {
+            None
+        };
+        (paths, state.hatch_cache.clone())
+    } else {
+        (None, None)
+    };
+    let paint_sunburst_paths = sunburst_paths.clone();
+    let paint_hatch = hatch_cache;
 
     let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _cx: &mut App| {
         let Some(layout) = &paint_layout else {
@@ -980,7 +1230,7 @@ pub fn render_chart(
                         highlight,
                         selection,
                         paint_hovered_header,
-                        Some(&paint_marked),
+                        Some(paint_marked.as_ref()),
                         *eased,
                         *direction,
                         window,
@@ -992,7 +1242,8 @@ pub fn render_chart(
                         highlight,
                         selection,
                         paint_hovered_header,
-                        Some(&paint_marked),
+                        Some(paint_marked.as_ref()),
+                        paint_hatch.as_ref().map(|cache| cache.treemap_paths()),
                         window,
                     );
                 }
@@ -1005,7 +1256,7 @@ pub fn render_chart(
                         bounds.origin,
                         highlight,
                         selection,
-                        Some(&paint_marked),
+                        Some(paint_marked.as_ref()),
                         *eased,
                         *direction,
                         window,
@@ -1016,7 +1267,11 @@ pub fn render_chart(
                         bounds.origin,
                         highlight,
                         selection,
-                        Some(&paint_marked),
+                        Some(paint_marked.as_ref()),
+                        paint_hatch.as_ref().map(|cache| cache.sunburst_paths()),
+                        paint_sunburst_paths
+                            .as_ref()
+                            .map(|cache| cache.paths.as_slice()),
                         window,
                     );
                 }
@@ -1408,6 +1663,7 @@ pub fn render_chart(
     container.into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_treemap(
     layout: &TreemapLayout,
     origin: Point<Pixels>,
@@ -1415,6 +1671,7 @@ fn paint_treemap(
     selection: SelectionVisual,
     hovered_header: Option<NodeId>,
     marked: Option<&HashSet<NodeId>>,
+    hatch: Option<&[(NodeId, HatchPair)]>,
     window: &mut Window,
 ) {
     paint_treemap_mapped(
@@ -1431,6 +1688,7 @@ fn paint_treemap(
         selection,
         hovered_header,
         marked,
+        hatch,
         window,
     );
 }
@@ -1497,6 +1755,7 @@ fn paint_treemap_transition(
                 selection,
                 hovered_header,
                 marked,
+                None,
                 window,
             );
             return;
@@ -1532,6 +1791,7 @@ fn paint_treemap_transition(
             SelectionVisual::none(),
             None,
             None,
+            None,
             window,
         );
 
@@ -1553,6 +1813,7 @@ fn paint_treemap_transition(
             selection,
             hovered_header,
             marked,
+            None,
             window,
         );
     } else {
@@ -1568,6 +1829,7 @@ fn paint_treemap_transition(
                 selection,
                 hovered_header,
                 marked,
+                None,
                 window,
             );
             return;
@@ -1590,6 +1852,7 @@ fn paint_treemap_transition(
             SelectionVisual::none(),
             None,
             None,
+            None,
             window,
         );
         paint_treemap_mapped(
@@ -1601,6 +1864,7 @@ fn paint_treemap_transition(
             selection,
             hovered_header,
             marked,
+            None,
             window,
         );
     }
@@ -1618,6 +1882,7 @@ fn paint_treemap_mapped(
     selection: SelectionVisual,
     hovered_header: Option<NodeId>,
     marked: Option<&HashSet<NodeId>>,
+    hatch: Option<&[(NodeId, HatchPair)]>,
     window: &mut Window,
 ) {
     if alpha <= 0.01
@@ -1689,15 +1954,19 @@ fn paint_treemap_mapped(
                 tint,
                 BorderStyle::Solid,
             ));
-            paint_hatch_rect(
-                window,
-                origin,
-                x,
-                y + header,
-                w,
-                (h - header).max(0.0),
-                alpha,
-            );
+            if let Some(pair) = hatch.and_then(|paths| find_hatch(paths, r.node_id)) {
+                paint_hatch_pair(window, pair, alpha);
+            } else {
+                paint_hatch_rect(
+                    window,
+                    origin,
+                    x,
+                    y + header,
+                    w,
+                    (h - header).max(0.0),
+                    alpha,
+                );
+            }
             let border: Hsla = with_alpha(danger(), 0.95 * alpha).into();
             window.paint_quad(quad(
                 bounds,
@@ -1791,12 +2060,15 @@ fn paint_treemap_mapped(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_sunburst(
     layout: &SunburstLayout,
     origin: Point<Pixels>,
     hovered: Option<NodeId>,
     selection: SelectionVisual,
     marked: Option<&HashSet<NodeId>>,
+    hatch: Option<&[(NodeId, HatchPair)]>,
+    paths: Option<&[Option<Path>]>,
     window: &mut Window,
 ) {
     if layout.sectors.is_empty() {
@@ -1810,6 +2082,8 @@ fn paint_sunburst(
         hovered,
         selection,
         marked,
+        hatch,
+        paths,
         1.0,
         0.0,
         1.0,
@@ -1850,6 +2124,8 @@ fn paint_sunburst_transition(
             None,
             SelectionVisual::none(),
             None,
+            None,
+            None,
             (1.0 + 0.35 * t) * radius_scale,
             -rotation * t,
             1.0 - t,
@@ -1863,6 +2139,8 @@ fn paint_sunburst_transition(
             hovered,
             selection,
             marked,
+            None,
+            None,
             0.55 + 0.45 * t,
             rotation * (1.0 - t),
             t,
@@ -1878,6 +2156,8 @@ fn paint_sunburst_transition(
             None,
             SelectionVisual::none(),
             None,
+            None,
+            None,
             (1.0 - 0.45 * t) * radius_scale,
             rotation * t,
             1.0 - t,
@@ -1891,6 +2171,8 @@ fn paint_sunburst_transition(
             hovered,
             selection,
             marked,
+            None,
+            None,
             1.35 - 0.35 * t,
             -rotation * (1.0 - t),
             t,
@@ -1908,6 +2190,8 @@ fn paint_sunburst_layer(
     hovered: Option<NodeId>,
     selection: SelectionVisual,
     marked: Option<&HashSet<NodeId>>,
+    hatch: Option<&[(NodeId, HatchPair)]>,
+    cached_paths: Option<&[Option<Path>]>,
     scale: f32,
     rotation: f32,
     alpha: f32,
@@ -1936,7 +2220,7 @@ fn paint_sunburst_layer(
         BorderStyle::Solid,
     ));
 
-    for sector in &layout.sectors {
+    for (index, sector) in layout.sectors.iter().enumerate() {
         let r0 = sector.r0 * scale;
         let r1 = sector.r1 * scale;
         let a0 = sector.a0 + rotation;
@@ -1960,15 +2244,30 @@ fn paint_sunburst_layer(
         let shift = SELECTION_SHIFT * sel;
         let sx = cx + mid.cos() * shift;
         let sy = cy + mid.sin() * shift;
-        let Some(path) = sector_path(sx, sy, r0, r1, a0, a1) else {
+        let path = if shift.abs() <= 0.001 {
+            cached_paths
+                .and_then(|paths| paths.get(index))
+                .and_then(|path| path.clone())
+                .or_else(|| sector_path(cx, cy, r0, r1, a0, a1))
+        } else {
+            sector_path(sx, sy, r0, r1, a0, a1)
+        };
+        let Some(path) = path else {
             continue;
         };
-        window.paint_path(path, with_alpha(color, alpha));
+        window.paint_path(path.clone(), with_alpha(color, alpha));
         if marked.is_some_and(|set| set.contains(&sector.node_id)) {
-            if let Some(overlay) = sector_path(sx, sy, r0, r1, a0, a1) {
-                window.paint_path(overlay, with_alpha(danger(), 0.20 * alpha));
+            window.paint_path(path, with_alpha(danger(), 0.20 * alpha));
+            let cached = if shift.abs() <= 0.001 {
+                hatch.and_then(|paths| find_hatch(paths, sector.node_id))
+            } else {
+                None
+            };
+            if let Some(pair) = cached {
+                paint_hatch_pair(window, pair, alpha);
+            } else {
+                paint_hatch_sector(window, sx, sy, r0, r1, a0, a1, alpha);
             }
-            paint_hatch_sector(window, sx, sy, r0, r1, a0, a1, alpha);
             if let Some(outline) = sector_outline_path(sx, sy, r0, r1, a0, a1, 2.0) {
                 window.paint_path(outline, with_alpha(danger(), 0.95 * alpha));
             }
