@@ -706,6 +706,7 @@ pub fn render_chart(
     let hovered = view.hovered;
     let detail_hovered = view.detail_hovered;
     let highlight = hovered.or(detail_hovered);
+    let selected = view.selected.filter(|&id| id != view.focus);
     let selection = if let Some(anim) = &view.selection_anim {
         let raw = (anim.start.elapsed().as_secs_f32() / SELECTION_ANIM_DURATION.as_secs_f32())
             .clamp(0.0, 1.0);
@@ -725,9 +726,9 @@ pub fn render_chart(
     } else {
         SelectionVisual {
             from: None,
-            to: view.selected,
+            to: selected,
             progress: 1.0,
-            spotlight: if view.selected.is_some() { 1.0 } else { 0.0 },
+            spotlight: if selected.is_some() { 1.0 } else { 0.0 },
         }
     };
     let paint_layout = layout.clone();

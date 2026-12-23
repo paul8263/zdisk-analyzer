@@ -233,6 +233,8 @@ impl AppView {
         self.detail_hovered = None;
         self.hover_pos = None;
         self.selected = None;
+        self.selection_anim = None;
+        self.last_selected = None;
         self.confirm_delete_all = false;
         self.scan_state = ScanState::Scanning {
             root: path.clone(),
@@ -440,9 +442,8 @@ impl AppView {
         };
         if tree.nodes.get(node_id as usize).is_some_and(|n| n.is_dir()) {
             self.focus = node_id;
-            self.selected = Some(node_id);
             self.hovered = None;
-            self.detail_hovered = None;
+            self.clear_selection_for_focus_change();
             cx.notify();
         }
     }
@@ -456,9 +457,8 @@ impl AppView {
         }
         if let Some(parent) = tree.node(self.focus).parent {
             self.focus = parent;
-            self.selected = Some(parent);
             self.hovered = None;
-            self.detail_hovered = None;
+            self.clear_selection_for_focus_change();
             cx.notify();
         }
     }
@@ -468,6 +468,15 @@ impl AppView {
         if self.selected.take().is_some() {
             cx.notify();
         }
+    }
+
+    /// After changing the focused directory, the focused node is no longer a
+    /// selectable chart item, so drop any selection instantly without a fade.
+    fn clear_selection_for_focus_change(&mut self) {
+        self.selected = None;
+        self.detail_hovered = None;
+        self.selection_anim = None;
+        self.last_selected = None;
     }
 
     pub fn set_detail_hover(&mut self, node_id: Option<NodeId>, cx: &mut Context<Self>) {
@@ -520,10 +529,12 @@ impl AppView {
             && (hit.kind == chart::ChartClickKind::SunburstSector
                 || hit.kind == chart::ChartClickKind::TreemapHeader
                 || event.click_count >= 2);
-        self.selected = Some(hit.node_id);
         if drill {
             self.focus = hit.node_id;
             self.hovered = None;
+            self.clear_selection_for_focus_change();
+        } else {
+            self.selected = Some(hit.node_id);
         }
         cx.notify();
     }
@@ -544,11 +555,13 @@ impl AppView {
             cx.notify();
             return;
         }
-        self.selected = Some(node_id);
-        self.detail_hovered = None;
         if is_dir {
             self.focus = node_id;
             self.hovered = None;
+            self.clear_selection_for_focus_change();
+        } else {
+            self.selected = Some(node_id);
+            self.detail_hovered = None;
         }
         cx.notify();
     }
@@ -1051,6 +1064,9 @@ impl AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.selected == Some(self.focus) {
+            self.clear_selection_for_focus_change();
+        }
         let viewport = window.viewport_size();
         let show_details = self.selected.is_some() && self.tree.is_some();
         let show_basket = !self.basket.is_empty();
