@@ -2,14 +2,14 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, FontWeight, Image, ImageFormat, ImageSource, IntoElement, MouseButton,
-    MouseDownEvent, div, img, px,
+    AnyElement, Context, Div, FontWeight, Image, ImageFormat, ImageSource, IntoElement,
+    MouseButton, MouseDownEvent, Rgba, Stateful, Window, div, img, px,
 };
 
-use crate::app::AppView;
+use crate::app::{AppView, ChartContextMenu};
 use crate::ui::{
-    STATUS_H, accent, bg_panel, bg_panel_alt, border, button_base, danger, danger_button, overlay,
-    text_muted, text_primary, text_secondary,
+    STATUS_H, accent, bg_hover, bg_panel, bg_panel_alt, border, button_base, danger, danger_button,
+    overlay, text_muted, text_primary, text_secondary,
 };
 use crate::util::format::format_bytes;
 
@@ -279,6 +279,145 @@ pub fn render_about(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                             .on_click(cx.listener(|view, _, _, cx| view.close_about(cx))),
                     ),
                 ),
+        )
+        .into_any_element()
+}
+
+fn context_item(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    color: Rgba,
+    enabled: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .h(px(30.0))
+        .px_3()
+        .rounded_md()
+        .text_sm()
+        .text_color(if enabled { color } else { text_muted() })
+        .when(enabled, |el| {
+            el.cursor_pointer().hover(|s| s.bg(bg_hover()))
+        })
+        .child(label)
+}
+
+pub fn render_context_menu(
+    view: &AppView,
+    menu: ChartContextMenu,
+    window: &mut Window,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let Some(tree) = view.tree.as_ref() else {
+        return div().into_any_element();
+    };
+    let Some(node) = tree.nodes.get(menu.node_id as usize) else {
+        return div().into_any_element();
+    };
+    let node_id = menu.node_id;
+    let is_dir = node.is_dir();
+    let is_root = node_id == tree.root;
+    let marked_here = view.marked_nodes.contains(&node_id);
+    let marked_parent = view.marked_parent(node_id);
+    let (mark_label, can_mark) = if marked_here {
+        ("取消标记待删除", !view.deleting)
+    } else if marked_parent.is_some() {
+        ("取消标记父目录", !view.deleting)
+    } else {
+        ("标记待删除", !view.deleting && !is_root)
+    };
+    let can_reveal = !view.deleting;
+    let can_rescan = is_dir && !view.deleting && !view.is_scanning();
+
+    let mut items = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            context_item("ctx-mark", mark_label, danger(), can_mark).when(can_mark, |el| {
+                el.on_click(cx.listener(move |view, _, _, cx| view.context_mark_node(node_id, cx)))
+            }),
+        )
+        .child(
+            context_item("ctx-reveal", "打开所在位置", text_primary(), can_reveal)
+                .when(can_reveal, |el| {
+                    el.on_click(cx.listener(move |view, _, _, cx| view.reveal_node(node_id, cx)))
+                }),
+        )
+        .child(
+            context_item("ctx-copy", "复制路径", text_primary(), true).on_click(
+                cx.listener(move |view, _, _, cx| view.context_copy_node_path(node_id, cx)),
+            ),
+        );
+    if is_dir {
+        items =
+            items
+                .child(div().h(px(1.0)).w_full().bg(border()).my_1())
+                .child(
+                    context_item(
+                        "ctx-rescan",
+                        "以该目录为根重新分析",
+                        text_primary(),
+                        can_rescan,
+                    )
+                    .when(can_rescan, |el| {
+                        el.on_click(cx.listener(move |view, _, _, cx| {
+                            view.context_rescan_directory(node_id, cx)
+                        }))
+                    }),
+                );
+    }
+
+    let viewport = window.viewport_size();
+    let menu_w = 220.0;
+    let item_count = if is_dir { 4.0 } else { 3.0 };
+    let menu_h = item_count * 30.0 + 20.0 + if is_dir { 8.0 } else { 0.0 };
+    let left = menu
+        .x
+        .min(f32::from(viewport.width) - menu_w - 8.0)
+        .max(8.0);
+    let top = menu
+        .y
+        .min(f32::from(viewport.height) - menu_h - 8.0)
+        .max(8.0);
+
+    div()
+        .absolute()
+        .left(px(0.0))
+        .top(px(0.0))
+        .w_full()
+        .h_full()
+        .occlude()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|view, _, _, cx| view.close_context_menu(cx)),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|view, _, _, cx| view.close_context_menu(cx)),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(menu_w))
+                .p_1()
+                .rounded_md()
+                .bg(bg_panel())
+                .border_1()
+                .border_color(border())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+                )
+                .child(items),
         )
         .into_any_element()
 }

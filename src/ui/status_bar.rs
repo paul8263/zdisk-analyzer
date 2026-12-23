@@ -184,7 +184,7 @@ pub fn render_status_bar(view: &AppView, cx: &mut Context<AppView>) -> AnyElemen
                 .text_xs()
                 .text_color(text_muted())
                 .flex_none()
-                .child("单击选中 · 再次点击目录下钻 · 双击文件定位 · Space 标记待删除"),
+                .child("方向键切换 · Enter 下钻/定位 · Space 标记待删除"),
         );
     }
 

@@ -47,6 +47,13 @@ pub enum ScanState {
     Cancelled,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct ChartContextMenu {
+    pub node_id: NodeId,
+    pub x: f32,
+    pub y: f32,
+}
+
 #[derive(Clone, Debug)]
 pub struct Toast {
     pub id: u64,
@@ -90,6 +97,7 @@ pub struct AppView {
     pub marked_nodes: Rc<HashSet<NodeId>>,
     pub confirm_delete_all: bool,
     pub show_about: bool,
+    pub context_menu: Option<ChartContextMenu>,
     pub relaunching: bool,
     pub deleting: bool,
     pub delete_done: usize,
@@ -148,6 +156,7 @@ impl AppView {
             marked_nodes: Rc::new(HashSet::new()),
             confirm_delete_all: false,
             show_about: false,
+            context_menu: None,
             relaunching: false,
             deleting: false,
             delete_done: 0,
@@ -247,6 +256,7 @@ impl AppView {
         self.basket_hovered = None;
         self.hover_pos = None;
         self.selected = None;
+        self.context_menu = None;
         self.selection_anim = None;
         self.last_selected = None;
         self.confirm_delete_all = false;
@@ -641,6 +651,7 @@ impl AppView {
     pub fn handle_chart_click(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         self.detail_hovered = None;
         self.basket_hovered = None;
+        self.context_menu = None;
         if self.confirm_delete_all || self.show_about {
             return;
         }
@@ -801,6 +812,7 @@ impl AppView {
     pub fn open_about(&mut self, cx: &mut Context<Self>) {
         if !self.show_about {
             self.show_about = true;
+            self.context_menu = None;
             self.hovered = None;
             self.hover_pos = None;
             self.detail_hovered = None;
@@ -1123,12 +1135,91 @@ impl AppView {
     }
 
     pub fn handle_chart_right_click(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
-        if self.confirm_delete_all || self.show_about {
+        if self.confirm_delete_all || self.show_about || self.deleting {
             return;
         }
-        if let Some(node_id) = chart::node_at(self, event.position) {
+        match chart::node_at(self, event.position) {
+            Some(node_id) => {
+                self.selected = Some(node_id);
+                self.detail_hovered = None;
+                self.basket_hovered = None;
+                self.hovered = None;
+                self.hover_pos = None;
+                self.context_menu = Some(ChartContextMenu {
+                    node_id,
+                    x: f32::from(event.position.x),
+                    y: f32::from(event.position.y),
+                });
+            }
+            None => self.context_menu = None,
+        }
+        cx.notify();
+    }
+
+    pub fn close_context_menu(&mut self, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn context_mark_node(&mut self, node_id: NodeId, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        if self.marked_nodes.contains(&node_id) {
+            self.unmark_node(node_id, cx);
+        } else if let Some(ancestor) = self.marked_parent(node_id) {
+            self.unmark_node(ancestor, cx);
+        } else {
             self.toggle_mark_node(node_id, cx);
         }
+        cx.notify();
+    }
+
+    pub fn context_copy_node_path(&mut self, node_id: NodeId, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        let Some(tree) = self.tree.as_ref() else {
+            return;
+        };
+        if tree.nodes.get(node_id as usize).is_none() {
+            return;
+        }
+        let path = tree.path_of(node_id);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.display().to_string()));
+        self.show_toast("已复制路径", false, cx);
+    }
+
+    pub fn context_rescan_directory(&mut self, node_id: NodeId, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        let Some(tree) = self.tree.as_ref() else {
+            return;
+        };
+        let Some(node) = tree.nodes.get(node_id as usize) else {
+            return;
+        };
+        if !node.is_dir() {
+            return;
+        }
+        let path = tree.path_of(node_id);
+        self.start_scan(path, cx);
+    }
+
+    pub fn reveal_node(&mut self, node_id: NodeId, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.as_ref() else {
+            return;
+        };
+        let Some(node) = tree.nodes.get(node_id as usize) else {
+            return;
+        };
+        let path = tree.path_of(node_id);
+        platform::reveal_in_explorer(&path, node.is_dir());
+        self.selected = if node_id == self.focus {
+            None
+        } else {
+            Some(node_id)
+        };
+        self.detail_hovered = None;
+        self.basket_hovered = None;
+        self.context_menu = None;
+        cx.notify();
     }
 
     pub fn request_delete_all(&mut self, cx: &mut Context<Self>) {
@@ -1328,16 +1419,60 @@ impl AppView {
     }
 
     pub fn handle_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
         if self.show_about {
-            if event.keystroke.key.as_str() == "escape" {
+            if key == "escape" {
                 self.close_about(cx);
             }
             return;
         }
-        match event.keystroke.key.as_str() {
-            "backspace" | "left" => {
+        if self.context_menu.is_some() {
+            if key == "escape" {
+                self.close_context_menu(cx);
+            }
+            return;
+        }
+        match key {
+            "backspace" => {
                 if !self.confirm_delete_all {
                     self.go_up(cx);
+                }
+            }
+            "left" | "right" | "up" | "down" => {
+                if !self.confirm_delete_all && !self.deleting {
+                    let direction = match key {
+                        "left" => chart::NavDirection::Left,
+                        "right" => chart::NavDirection::Right,
+                        "up" => chart::NavDirection::Up,
+                        _ => chart::NavDirection::Down,
+                    };
+                    if let Some(node_id) = chart::navigate_visible(self, self.selected, direction)
+                        && self.selected != Some(node_id)
+                    {
+                        self.selected = Some(node_id);
+                        self.detail_hovered = None;
+                        self.basket_hovered = None;
+                        self.hovered = None;
+                        self.hover_pos = None;
+                        cx.notify();
+                    }
+                }
+            }
+            "enter" => {
+                if !self.confirm_delete_all
+                    && !self.deleting
+                    && let Some(node_id) = self.selected
+                {
+                    let is_dir = self
+                        .tree
+                        .as_ref()
+                        .and_then(|tree| tree.nodes.get(node_id as usize))
+                        .is_some_and(|node| node.is_dir());
+                    if is_dir {
+                        self.focus_node(node_id, cx);
+                    } else {
+                        self.reveal_node(node_id, cx);
+                    }
                 }
             }
             "space" => {
@@ -1482,6 +1617,9 @@ impl Render for AppView {
         }
         if self.toast.is_some() {
             root = root.child(dialog::render_toast(self, cx));
+        }
+        if let Some(menu) = self.context_menu {
+            root = root.child(dialog::render_context_menu(self, menu, window, cx));
         }
         if self.show_about {
             root = root.child(dialog::render_about(self, cx));

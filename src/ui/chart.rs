@@ -664,6 +664,70 @@ pub fn click_at(view: &AppView, position: Point<Pixels>) -> Option<ChartClick> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavDirection {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// Pick the nearest visible node in `direction` from the current selection.
+pub fn navigate_visible(
+    view: &AppView,
+    current: Option<NodeId>,
+    direction: NavDirection,
+) -> Option<NodeId> {
+    let layout = view.chart_state.borrow().layout.clone()?;
+    let nodes: Vec<(NodeId, f32, f32)> = match layout {
+        ChartLayout::Treemap(l) => l
+            .rects
+            .iter()
+            .map(|rect| (rect.node_id, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5))
+            .collect(),
+        ChartLayout::Sunburst(l) => l
+            .sectors
+            .iter()
+            .map(|sector| {
+                let mid = sector.mid_angle();
+                let radius = sector.mid_radius();
+                (
+                    sector.node_id,
+                    l.center_x + mid.cos() * radius,
+                    l.center_y + mid.sin() * radius,
+                )
+            })
+            .collect(),
+    };
+    if nodes.is_empty() {
+        return None;
+    }
+    let Some(current) = current else {
+        return Some(nodes[0].0);
+    };
+    let Some(&(_, current_x, current_y)) = nodes.iter().find(|(id, _, _)| *id == current) else {
+        return Some(nodes[0].0);
+    };
+    let mut best: Option<(f32, NodeId)> = None;
+    for &(id, x, y) in &nodes {
+        if id == current {
+            continue;
+        }
+        let (primary, perpendicular) = match direction {
+            NavDirection::Left if x < current_x - 0.5 => (current_x - x, (y - current_y).abs()),
+            NavDirection::Right if x > current_x + 0.5 => (x - current_x, (y - current_y).abs()),
+            NavDirection::Up if y < current_y - 0.5 => (current_y - y, (x - current_x).abs()),
+            NavDirection::Down if y > current_y + 0.5 => (y - current_y, (x - current_x).abs()),
+            _ => continue,
+        };
+        let score = primary + perpendicular * 1.8;
+        if best.is_none_or(|(best_score, _)| score < best_score) {
+            best = Some((score, id));
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
 /// Whether `node_id` is actually painted in the current chart layout.
 pub fn is_node_visible(view: &AppView, node_id: NodeId) -> bool {
     let layout = view.chart_state.borrow().layout.clone();
