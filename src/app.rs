@@ -113,7 +113,7 @@ impl AppView {
             hovered: None,
             hover_pos: None,
             selected: None,
-            view_mode: ViewMode::Treemap,
+            view_mode: ViewMode::Sunburst,
             scan_mode: if is_admin {
                 ScanMode::Auto
             } else {
