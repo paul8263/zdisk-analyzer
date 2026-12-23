@@ -12,6 +12,8 @@ use gpui::{
     MouseUpEvent, Render, Window, div,
 };
 
+use crate::analysis::duplicates::{self, DuplicateEvent, DuplicateGroup, DuplicatePhase};
+use crate::analysis::large_files::{self, LargeFilesResult, LargeSort};
 use crate::platform;
 use crate::scan::basket::{DeleteBasket, MarkResult, MarkState, MarkedItem, normalize_key};
 use crate::scan::drives::{DriveInfo, list_drives};
@@ -20,8 +22,8 @@ use crate::scan::{ScanEvent, ScanHandle, ScanMode};
 use crate::ui::chart::{self, ChartState};
 use crate::ui::{
     BASKET_DOCK_H, BASKET_H, BASKET_MIN_H, CHART_MIN_H, DETAILS_W, SIDEBAR_COLLAPSED_W, SIDEBAR_W,
-    STATUS_H, TOOLBAR_H, basket, bg_main, details, dialog, sidebar, status_bar, text_primary,
-    toolbar,
+    STATUS_H, TOOLBAR_H, analysis, basket, bg_main, details, dialog, sidebar, status_bar,
+    text_primary, toolbar,
 };
 use crate::util::format::format_bytes;
 use crate::viz::ViewMode;
@@ -41,6 +43,29 @@ pub enum ScanState {
     },
     Finished {
         mode: ScanMode,
+        elapsed: Duration,
+    },
+    Failed(String),
+    Cancelled,
+}
+
+#[derive(Clone, Debug)]
+pub enum DuplicateState {
+    Idle,
+    Running {
+        phase: DuplicatePhase,
+        files_done: u64,
+        files_total: u64,
+        bytes_hashed: u64,
+        current: String,
+        started: Instant,
+    },
+    Ready {
+        revision: u64,
+        scope: NodeId,
+        min_size: u64,
+        groups: Vec<DuplicateGroup>,
+        skipped: u64,
         elapsed: Duration,
     },
     Failed(String),
@@ -84,8 +109,22 @@ pub struct AppView {
     pub hover_pos: Option<(f32, f32)>,
     pub selected: Option<NodeId>,
     pub view_mode: ViewMode,
+    last_chart_mode: ViewMode,
     /// Maximum number of rings shown by the sunburst view (1..=5).
     pub sunburst_rings: u32,
+    pub large_files_scope_whole: bool,
+    pub large_files_min_size: u64,
+    pub large_files_sort: LargeSort,
+    pub(crate) large_files_cache: RefCell<Option<LargeFilesResult>>,
+    large_files_pending: RefCell<Option<(u64, NodeId, u64)>>,
+    pub duplicate_scope_whole: bool,
+    pub duplicate_min_size: u64,
+    pub duplicate_state: DuplicateState,
+    duplicate_cancel: Option<Arc<AtomicBool>>,
+    duplicate_scan_id: u64,
+    pub duplicate_expanded: HashSet<usize>,
+    pub analysis_query: String,
+    pub analysis_search_focus: bool,
     pub scan_mode: ScanMode,
     pub scan_state: ScanState,
     pub scan_cancel: Option<Arc<AtomicBool>>,
@@ -140,7 +179,21 @@ impl AppView {
             hover_pos: None,
             selected: None,
             view_mode: ViewMode::Sunburst,
+            last_chart_mode: ViewMode::Sunburst,
             sunburst_rings: crate::viz::sunburst::DEFAULT_RINGS,
+            large_files_scope_whole: false,
+            large_files_min_size: 1024 * 1024,
+            large_files_sort: LargeSort::Size,
+            large_files_cache: RefCell::new(None),
+            large_files_pending: RefCell::new(None),
+            duplicate_scope_whole: true,
+            duplicate_min_size: 1024 * 1024,
+            duplicate_state: DuplicateState::Idle,
+            duplicate_cancel: None,
+            duplicate_scan_id: 0,
+            duplicate_expanded: HashSet::new(),
+            analysis_query: String::new(),
+            analysis_search_focus: false,
             scan_mode: if is_admin {
                 ScanMode::Auto
             } else {
@@ -259,6 +312,13 @@ impl AppView {
         self.context_menu = None;
         self.selection_anim = None;
         self.last_selected = None;
+        self.analysis_search_focus = false;
+        if let Some(cancel) = self.duplicate_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.duplicate_scan_id += 1;
+        self.duplicate_state = DuplicateState::Idle;
+        self.duplicate_expanded.clear();
         self.confirm_delete_all = false;
         self.scan_state = ScanState::Scanning {
             root: path.clone(),
@@ -393,6 +453,13 @@ impl AppView {
                 self.treemap_anim = None;
                 self.selection_anim = None;
                 self.last_selected = None;
+                if let Some(cancel) = self.duplicate_cancel.take() {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                self.duplicate_scan_id += 1;
+                self.duplicate_state = DuplicateState::Idle;
+                self.duplicate_expanded.clear();
+                self.analysis_search_focus = false;
                 if let Some(tree) = self.tree.clone() {
                     self.basket.rematch(&tree);
                 }
@@ -418,8 +485,420 @@ impl AppView {
     pub fn set_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
         if self.view_mode != mode {
             self.view_mode = mode;
+            if mode.is_chart() {
+                self.last_chart_mode = mode;
+            }
+            self.context_menu = None;
+            self.analysis_search_focus = false;
+            self.analysis_query.clear();
+            self.hovered = None;
+            self.hover_pos = None;
+            if mode == ViewMode::Duplicates && self.tree.is_some() {
+                let tree = self.tree.clone();
+                let scope = if self.duplicate_scope_whole {
+                    tree.as_ref().map(|tree| tree.root).unwrap_or(0)
+                } else {
+                    self.focus
+                };
+                let up_to_date = matches!(
+                    &self.duplicate_state,
+                    DuplicateState::Ready { revision, scope: ready_scope, min_size, .. }
+                        if *revision == self.tree_revision
+                            && *ready_scope == scope
+                            && *min_size == self.duplicate_min_size
+                );
+                let running = matches!(self.duplicate_state, DuplicateState::Running { .. });
+                if !up_to_date && !running {
+                    self.start_duplicate_scan(cx);
+                }
+            }
             cx.notify();
         }
+    }
+
+    pub fn set_large_files_scope_whole(&mut self, whole: bool, cx: &mut Context<Self>) {
+        if self.large_files_scope_whole != whole {
+            self.large_files_scope_whole = whole;
+            cx.notify();
+        }
+    }
+
+    pub fn set_large_files_min_size(&mut self, min_size: u64, cx: &mut Context<Self>) {
+        if self.large_files_min_size != min_size {
+            self.large_files_min_size = min_size;
+            cx.notify();
+        }
+    }
+
+    pub fn set_large_files_sort(&mut self, sort: LargeSort, cx: &mut Context<Self>) {
+        if self.large_files_sort != sort {
+            self.large_files_sort = sort;
+            cx.notify();
+        }
+    }
+
+    pub fn set_duplicate_scope_whole(&mut self, whole: bool, cx: &mut Context<Self>) {
+        if self.duplicate_scope_whole != whole {
+            self.duplicate_scope_whole = whole;
+            self.duplicate_expanded.clear();
+            if self.view_mode == ViewMode::Duplicates {
+                self.start_duplicate_scan(cx);
+            } else {
+                self.duplicate_state = DuplicateState::Idle;
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn set_duplicate_min_size(&mut self, min_size: u64, cx: &mut Context<Self>) {
+        if self.duplicate_min_size != min_size {
+            self.duplicate_min_size = min_size;
+            self.duplicate_expanded.clear();
+            if self.view_mode == ViewMode::Duplicates {
+                self.start_duplicate_scan(cx);
+            } else {
+                self.duplicate_state = DuplicateState::Idle;
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn set_analysis_search_focus(&mut self, focused: bool, cx: &mut Context<Self>) {
+        if self.analysis_search_focus != focused {
+            self.analysis_search_focus = focused;
+            cx.notify();
+        }
+    }
+
+    pub fn clear_analysis_query(&mut self, cx: &mut Context<Self>) {
+        if !self.analysis_query.is_empty() {
+            self.analysis_query.clear();
+            cx.notify();
+        }
+    }
+
+    fn ensure_large_files(&mut self, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else {
+            self.large_files_cache.borrow_mut().take();
+            *self.large_files_pending.borrow_mut() = None;
+            return;
+        };
+        let revision = self.tree_revision;
+        let scope = if self.large_files_scope_whole {
+            tree.root
+        } else {
+            self.focus
+        };
+        let min_size = self.large_files_min_size;
+        if self
+            .large_files_cache
+            .borrow()
+            .as_ref()
+            .is_some_and(|result| {
+                result.revision == revision && result.scope == scope && result.min_size == min_size
+            })
+        {
+            *self.large_files_pending.borrow_mut() = None;
+            return;
+        }
+        if *self.large_files_pending.borrow() == Some((revision, scope, min_size)) {
+            return;
+        }
+        *self.large_files_pending.borrow_mut() = Some((revision, scope, min_size));
+        let (tx, rx) = flume::bounded(1);
+        std::thread::spawn(move || {
+            let result = large_files::collect_large_files(&tree, revision, scope, min_size, 1000);
+            let _ = tx.send(result);
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(result) = rx.recv_async().await {
+                let _ = this.update(cx, |view, cx| {
+                    {
+                        let mut pending = view.large_files_pending.borrow_mut();
+                        if *pending == Some((revision, scope, min_size)) {
+                            *pending = None;
+                        }
+                    }
+                    if view.tree_revision == revision {
+                        *view.large_files_cache.borrow_mut() = Some(result);
+                        if view.view_mode == ViewMode::LargeFiles {
+                            cx.notify();
+                        }
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn start_duplicate_scan(&mut self, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else {
+            return;
+        };
+        if let Some(cancel) = self.duplicate_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.duplicate_scan_id += 1;
+        let scan_id = self.duplicate_scan_id;
+        let revision = self.tree_revision;
+        let scope = if self.duplicate_scope_whole {
+            tree.root
+        } else {
+            self.focus
+        };
+        let min_size = self.duplicate_min_size;
+        self.duplicate_expanded.clear();
+        self.duplicate_state = DuplicateState::Running {
+            phase: DuplicatePhase::Collecting,
+            files_done: 0,
+            files_total: 0,
+            bytes_hashed: 0,
+            current: String::new(),
+            started: Instant::now(),
+        };
+        let handle = duplicates::spawn(tree, scope, min_size);
+        self.duplicate_cancel = Some(handle.cancel);
+        let rx = handle.rx;
+        cx.spawn(async move |this, cx| {
+            while let Ok(event) = rx.recv_async().await {
+                let done = matches!(
+                    event,
+                    DuplicateEvent::Finished { .. }
+                        | DuplicateEvent::Failed(_)
+                        | DuplicateEvent::Cancelled
+                );
+                let _ = this.update(cx, |view, cx| {
+                    if view.duplicate_scan_id == scan_id {
+                        view.handle_duplicate_event(revision, scope, min_size, event, cx);
+                    }
+                });
+                if done {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn handle_duplicate_event(
+        &mut self,
+        revision: u64,
+        scope: NodeId,
+        min_size: u64,
+        event: DuplicateEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            DuplicateEvent::Progress {
+                phase,
+                files_done,
+                files_total,
+                bytes_hashed,
+                current,
+            } => {
+                if let DuplicateState::Running {
+                    phase: state_phase,
+                    files_done: state_done,
+                    files_total: state_total,
+                    bytes_hashed: state_bytes,
+                    current: state_current,
+                    ..
+                } = &mut self.duplicate_state
+                {
+                    *state_phase = phase;
+                    *state_done = files_done;
+                    *state_total = files_total;
+                    *state_bytes = bytes_hashed;
+                    *state_current = current;
+                    cx.notify();
+                }
+            }
+            DuplicateEvent::Finished {
+                groups,
+                skipped,
+                elapsed,
+            } => {
+                self.duplicate_cancel = None;
+                self.duplicate_state = DuplicateState::Ready {
+                    revision,
+                    scope,
+                    min_size,
+                    groups,
+                    skipped,
+                    elapsed,
+                };
+                self.duplicate_expanded.clear();
+                cx.notify();
+            }
+            DuplicateEvent::Failed(message) => {
+                self.duplicate_cancel = None;
+                self.duplicate_state = DuplicateState::Failed(message);
+                cx.notify();
+            }
+            DuplicateEvent::Cancelled => {
+                self.duplicate_cancel = None;
+                self.duplicate_state = DuplicateState::Cancelled;
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn cancel_duplicate_scan(&mut self, cx: &mut Context<Self>) {
+        if let Some(cancel) = &self.duplicate_cancel {
+            cancel.store(true, Ordering::Relaxed);
+            self.show_toast("正在取消重复文件检测…", false, cx);
+        }
+    }
+
+    pub fn select_node(&mut self, node_id: NodeId, cx: &mut Context<Self>) {
+        if node_id == self.focus {
+            return;
+        }
+        self.analysis_search_focus = false;
+        if self.selected != Some(node_id) {
+            self.selected = Some(node_id);
+            self.detail_hovered = None;
+            self.basket_hovered = None;
+            self.hovered = None;
+            self.hover_pos = None;
+            self.context_menu = None;
+            cx.notify();
+        }
+    }
+
+    pub fn analysis_click_node(
+        &mut self,
+        node_id: NodeId,
+        click_count: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if click_count >= 2 {
+            self.reveal_node(node_id, cx);
+        } else {
+            self.select_node(node_id, cx);
+        }
+    }
+
+    pub fn open_context_menu_for_node(
+        &mut self,
+        node_id: NodeId,
+        x: f32,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) {
+        if self.confirm_delete_all || self.show_about || self.deleting {
+            return;
+        }
+        self.analysis_search_focus = false;
+        self.selected = Some(node_id);
+        self.detail_hovered = None;
+        self.basket_hovered = None;
+        self.hovered = None;
+        self.hover_pos = None;
+        self.context_menu = Some(ChartContextMenu { node_id, x, y });
+        cx.notify();
+    }
+
+    pub fn show_node_in_chart(&mut self, node_id: NodeId, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else {
+            return;
+        };
+        if tree.nodes.get(node_id as usize).is_none() {
+            return;
+        }
+        self.view_mode = self.last_chart_mode;
+        self.context_menu = None;
+        self.analysis_search_focus = false;
+        self.analysis_query.clear();
+        self.hovered = None;
+        self.hover_pos = None;
+        self.detail_hovered = None;
+        self.basket_hovered = None;
+        if node_id == tree.root {
+            self.focus = tree.root;
+            self.record_focus(tree.root);
+            self.clear_selection_for_focus_change();
+        } else {
+            let parent = tree.node(node_id).parent.unwrap_or(tree.root);
+            self.focus = parent;
+            self.record_focus(parent);
+            self.selected = if node_id == parent {
+                None
+            } else {
+                Some(node_id)
+            };
+            self.selection_anim = None;
+            self.last_selected = None;
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_duplicate_group(&mut self, group_index: usize, cx: &mut Context<Self>) {
+        if !self.duplicate_expanded.remove(&group_index) {
+            self.duplicate_expanded.insert(group_index);
+        }
+        cx.notify();
+    }
+
+    pub fn duplicate_keep_earliest(&mut self, group_index: usize, cx: &mut Context<Self>) {
+        let keep = match &self.duplicate_state {
+            DuplicateState::Ready { groups, .. } => groups.get(group_index).and_then(|group| {
+                group
+                    .files
+                    .iter()
+                    .min_by_key(|file| (file.modified.unwrap_or(u64::MAX), file.node_id))
+                    .map(|file| file.node_id)
+            }),
+            _ => None,
+        };
+        if let Some(keep) = keep {
+            self.duplicate_mark_others(group_index, keep, cx);
+        }
+    }
+
+    pub fn duplicate_keep_shortest(&mut self, group_index: usize, cx: &mut Context<Self>) {
+        let keep = match &self.duplicate_state {
+            DuplicateState::Ready { groups, .. } => groups.get(group_index).and_then(|group| {
+                group
+                    .files
+                    .iter()
+                    .min_by_key(|file| (file.path.to_string_lossy().len(), file.node_id))
+                    .map(|file| file.node_id)
+            }),
+            _ => None,
+        };
+        if let Some(keep) = keep {
+            self.duplicate_mark_others(group_index, keep, cx);
+        }
+    }
+
+    fn duplicate_mark_others(
+        &mut self,
+        group_index: usize,
+        keep_node: NodeId,
+        cx: &mut Context<Self>,
+    ) {
+        let files = match &self.duplicate_state {
+            DuplicateState::Ready { groups, .. } => groups
+                .get(group_index)
+                .map(|group| {
+                    group
+                        .files
+                        .iter()
+                        .map(|file| file.node_id)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        for node_id in files {
+            if node_id == keep_node || self.marked_nodes.contains(&node_id) {
+                continue;
+            }
+            self.toggle_mark_node(node_id, cx);
+        }
+        cx.notify();
     }
 
     pub fn set_sunburst_rings(&mut self, rings: u32, cx: &mut Context<Self>) {
@@ -523,6 +1002,28 @@ impl AppView {
             .min(history.len() - 1);
         self.focus_history = history;
         self.focus_history_index = index;
+    }
+
+    fn prune_duplicate_state(&mut self) {
+        let Some(tree) = self.tree.clone() else {
+            return;
+        };
+        if let DuplicateState::Ready {
+            revision, groups, ..
+        } = &mut self.duplicate_state
+        {
+            for group in groups.iter_mut() {
+                group.files.retain(|file| {
+                    tree.nodes.get(file.node_id as usize).is_some()
+                        && tree.is_ancestor(tree.root, file.node_id)
+                });
+                group.reclaimable = group
+                    .size
+                    .saturating_mul((group.files.len() as u64).saturating_sub(1));
+            }
+            groups.retain(|group| group.files.len() >= 2);
+            *revision = self.tree_revision;
+        }
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -1370,6 +1871,7 @@ impl AppView {
         }
         self.prune_focus_history();
         self.tree_revision += 1;
+        self.prune_duplicate_state();
         *self.chart_state.borrow_mut() = ChartState::default();
         self.sunburst_anim = None;
         self.treemap_anim = None;
@@ -1429,6 +1931,28 @@ impl AppView {
         if self.context_menu.is_some() {
             if key == "escape" {
                 self.close_context_menu(cx);
+            }
+            return;
+        }
+        if self.analysis_search_focus && !self.view_mode.is_chart() {
+            match key {
+                "escape" | "enter" => {
+                    self.analysis_search_focus = false;
+                    cx.notify();
+                }
+                "backspace" => {
+                    self.analysis_query.pop();
+                    cx.notify();
+                }
+                _ => {
+                    if let Some(text) = &event.keystroke.key_char
+                        && !text.is_empty()
+                        && text.chars().all(|ch| !ch.is_control())
+                    {
+                        self.analysis_query.push_str(text);
+                        cx.notify();
+                    }
+                }
             }
             return;
         }
@@ -1528,6 +2052,9 @@ impl Render for AppView {
             self.last_selected = self.selected;
         }
         self.ensure_details_insights(cx);
+        if self.view_mode == ViewMode::LargeFiles {
+            self.ensure_large_files(cx);
+        }
         chart::ensure_layout(self, chart_w, chart_h);
         // Drop finished transitions, then request the next frame from the display
         // loop so the animation stays locked to the refresh rate instead of a
@@ -1562,7 +2089,11 @@ impl Render for AppView {
 
         let toolbar_el = toolbar::render_toolbar(self, cx);
         let sidebar_el = sidebar::render_sidebar(self, cx);
-        let chart_el = chart::render_chart(self, cx, chart_w, chart_h);
+        let chart_el = match self.view_mode {
+            ViewMode::LargeFiles => analysis::render_large_files(self, cx, chart_w, chart_h),
+            ViewMode::Duplicates => analysis::render_duplicates(self, cx, chart_w, chart_h),
+            _ => chart::render_chart(self, cx, chart_w, chart_h),
+        };
         let basket_el = if show_basket {
             Some(basket::render_basket(self, cx))
         } else {

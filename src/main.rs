@@ -2,6 +2,7 @@
 // not open an extra console window. Debug builds keep the console for logs.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod analysis;
 mod app;
 mod platform;
 mod scan;

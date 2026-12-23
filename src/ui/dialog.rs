@@ -350,6 +350,16 @@ pub fn render_context_menu(
             context_item("ctx-copy", "复制路径", text_primary(), true).on_click(
                 cx.listener(move |view, _, _, cx| view.context_copy_node_path(node_id, cx)),
             ),
+        )
+        .child(
+            context_item("ctx-in-chart", "在图中查看", text_primary(), !view.deleting).when(
+                !view.deleting,
+                |el| {
+                    el.on_click(
+                        cx.listener(move |view, _, _, cx| view.show_node_in_chart(node_id, cx)),
+                    )
+                },
+            ),
         );
     if is_dir {
         items =
@@ -372,7 +382,7 @@ pub fn render_context_menu(
 
     let viewport = window.viewport_size();
     let menu_w = 220.0;
-    let item_count = if is_dir { 4.0 } else { 3.0 };
+    let item_count = if is_dir { 5.0 } else { 4.0 };
     let menu_h = item_count * 30.0 + 20.0 + if is_dir { 8.0 } else { 0.0 };
     let left = menu
         .x

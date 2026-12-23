@@ -1,3 +1,4 @@
+pub mod analysis;
 pub mod basket;
 pub mod chart;
 pub mod details;

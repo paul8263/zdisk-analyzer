@@ -154,6 +154,22 @@ pub fn render_toolbar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
             )
             .on_click(cx.listener(|view, _, _, cx| view.set_view_mode(ViewMode::Treemap, cx))),
         )
+        .child(
+            toggle_button(
+                "view-large-files",
+                "大文件",
+                view.view_mode == ViewMode::LargeFiles,
+            )
+            .on_click(cx.listener(|view, _, _, cx| view.set_view_mode(ViewMode::LargeFiles, cx))),
+        )
+        .child(
+            toggle_button(
+                "view-duplicates",
+                "重复文件",
+                view.view_mode == ViewMode::Duplicates,
+            )
+            .on_click(cx.listener(|view, _, _, cx| view.set_view_mode(ViewMode::Duplicates, cx))),
+        )
         .child(div().w(px(1.0)).h(px(22.0)).bg(border()).flex_none())
         .child(
             toggle_button(

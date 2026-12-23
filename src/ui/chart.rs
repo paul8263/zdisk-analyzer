@@ -510,6 +510,17 @@ pub struct TreemapAnim {
 /// changed, starting a chart transition when the focus moved between
 /// ancestor and descendant.
 pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) {
+    if !view.view_mode.is_chart() {
+        let mut state = view.chart_state.borrow_mut();
+        state.layout = None;
+        state.key = None;
+        state.sunburst_paths = None;
+        state.hatch_cache = None;
+        drop(state);
+        view.sunburst_anim = None;
+        view.treemap_anim = None;
+        return;
+    }
     let Some(tree) = view.tree.clone() else {
         let mut state = view.chart_state.borrow_mut();
         state.layout = None;
@@ -547,6 +558,7 @@ pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) {
             height,
             view.sunburst_rings,
         ))),
+        ViewMode::LargeFiles | ViewMode::Duplicates => return,
     };
 
     view.sunburst_anim = None;

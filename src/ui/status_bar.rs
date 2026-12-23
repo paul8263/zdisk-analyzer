@@ -179,13 +179,13 @@ pub fn render_status_bar(view: &AppView, cx: &mut Context<AppView>) -> AnyElemen
                     .child("Backspace 返回上级"),
             );
         }
-        right = right.child(
-            div()
-                .text_xs()
-                .text_color(text_muted())
-                .flex_none()
-                .child("方向键切换 · Enter 下钻/定位 · Space 标记待删除"),
-        );
+        right = right.child(div().text_xs().text_color(text_muted()).flex_none().child(
+            if view.view_mode.is_chart() {
+                "方向键切换 · Enter 下钻/定位 · Space 标记待删除"
+            } else {
+                "单击选中 · 双击打开位置 · Enter 打开 · Space 标记待删除"
+            },
+        ));
     }
 
     div()
