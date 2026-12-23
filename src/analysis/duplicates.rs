@@ -368,9 +368,9 @@ fn run_detection(
         })
         .collect();
     groups.sort_by(|a, b| {
-        b.reclaimable
-            .cmp(&a.reclaimable)
-            .then_with(|| b.size.cmp(&a.size))
+        b.size
+            .cmp(&a.size)
+            .then_with(|| b.reclaimable.cmp(&a.reclaimable))
             .then_with(|| a.files[0].path.cmp(&b.files[0].path))
     });
     Ok(groups)
@@ -531,6 +531,53 @@ mod tests {
             assert_eq!(group.size, 4096);
             assert_eq!(group.reclaimable, 4096);
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sorts_duplicate_groups_by_size_descending() {
+        let dir = temp_dir("sort");
+        let small = vec![b's'; 4096];
+        let large = vec![b'l'; 8192];
+        for name in ["s1.bin", "s2.bin", "s3.bin", "s4.bin"] {
+            std::fs::write(dir.join(name), &small).unwrap();
+        }
+        for name in ["l1.bin", "l2.bin"] {
+            std::fs::write(dir.join(name), &large).unwrap();
+        }
+        let children: Vec<RawNode> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                RawNode::file(
+                    entry.file_name().to_string_lossy().into_owned(),
+                    entry.metadata().unwrap().len(),
+                    None,
+                )
+            })
+            .collect();
+        let root = RawNode {
+            name: "root".into(),
+            kind: NodeKind::Dir,
+            size: 0,
+            modified: None,
+            error_count: 0,
+            children,
+        };
+        let tree = Arc::new(Tree::from_raw(dir.clone(), "root".to_string(), root));
+        let handle = spawn(tree, 0, 1);
+        let mut groups = None;
+        while let Ok(event) = handle.rx.recv() {
+            if let DuplicateEvent::Finished { groups: result, .. } = event {
+                groups = Some(result);
+                break;
+            }
+        }
+        let groups = groups.unwrap();
+        assert_eq!(groups.len(), 2);
+        // The larger files come first even though the smaller group is larger overall.
+        assert_eq!(groups[0].size, 8192);
+        assert_eq!(groups[1].size, 4096);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
