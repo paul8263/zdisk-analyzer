@@ -39,7 +39,7 @@ fn basket_search_box(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     } else if focused {
         "|".to_string()
     } else {
-        "搜索文件名或路径".to_string()
+        "搜索名称".to_string()
     };
     let color = if has_query || focused {
         text_primary()
@@ -110,11 +110,7 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
             BasketFilter::Missing => matches!(item.state, MarkState::Missing),
             BasketFilter::Ready => matches!(item.state, MarkState::Ready),
         })
-        .filter(|(_, item)| {
-            query.is_empty()
-                || item.name.to_lowercase().contains(&query)
-                || item.path.to_string_lossy().to_lowercase().contains(&query)
-        })
+        .filter(|(_, item)| query.is_empty() || item.name.to_lowercase().contains(&query))
         .map(|(index, item)| (item, index))
         .collect();
     match view.basket_sort {
