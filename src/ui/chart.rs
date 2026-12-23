@@ -65,6 +65,8 @@ struct SelectionVisual {
     from: Option<NodeId>,
     to: Option<NodeId>,
     progress: f32,
+    /// Strength of the spotlight dimming applied to non-selected nodes.
+    spotlight: f32,
 }
 
 impl SelectionVisual {
@@ -73,6 +75,7 @@ impl SelectionVisual {
             from: None,
             to: None,
             progress: 1.0,
+            spotlight: 0.0,
         }
     }
 
@@ -87,8 +90,12 @@ impl SelectionVisual {
     }
 }
 
-/// Layered rings around a highlighted node: (spread px, ring width px, alpha).
-const GLOW_RINGS: [(f32, f32, f32); 3] = [(12.0, 4.0, 0.14), (8.0, 4.0, 0.24), (4.0, 4.0, 0.40)];
+/// Soft glow layers around a highlighted node, from the inner halo outward.
+const GLOW_LAYER_ALPHA: [f32; 8] = [0.30, 0.22, 0.16, 0.11, 0.075, 0.05, 0.032, 0.02];
+const GLOW_LAYER_WIDTH: f32 = 4.0;
+const SPOTLIGHT_DIM: f32 = 0.42;
+const SPOTLIGHT_COLOR: u32 = 0x06080c;
+const SELECTION_SHIFT: f32 = 3.0;
 
 fn mix_color(a: Rgba, b: Rgba, t: f32) -> Rgba {
     let t = t.clamp(0.0, 1.0);
@@ -703,16 +710,24 @@ pub fn render_chart(
         let raw = (anim.start.elapsed().as_secs_f32() / SELECTION_ANIM_DURATION.as_secs_f32())
             .clamp(0.0, 1.0);
         let eased = 1.0 - (1.0 - raw).powi(3);
+        let spotlight = match (anim.from, anim.to) {
+            (Some(_), Some(_)) => 1.0,
+            (None, Some(_)) => eased,
+            (Some(_), None) => 1.0 - eased,
+            (None, None) => 0.0,
+        };
         SelectionVisual {
             from: anim.from,
             to: anim.to,
             progress: eased,
+            spotlight,
         }
     } else {
         SelectionVisual {
             from: None,
             to: view.selected,
             progress: 1.0,
+            spotlight: if view.selected.is_some() { 1.0 } else { 0.0 },
         }
     };
     let paint_layout = layout.clone();
@@ -874,6 +889,13 @@ pub fn render_chart(
             if width < 24.0 {
                 continue;
             }
+            let sel = selection.strength(rect.node_id);
+            let hover = if highlight == Some(rect.node_id) {
+                1.0
+            } else {
+                0.0
+            };
+            let label_opacity = 1.0 - selection.spotlight * (1.0 - sel.max(hover)) * 0.6;
             if rect.is_dir {
                 let header = rect.header_height();
                 if header <= 0.0 {
@@ -888,6 +910,7 @@ pub fn render_chart(
                         .top(px(rect.y + 2.0))
                         .w(px(width))
                         .h(px(header - 3.0))
+                        .opacity(label_opacity)
                         .flex()
                         .flex_row()
                         .items_center()
@@ -926,6 +949,7 @@ pub fn render_chart(
                             .top(px(rect.y + header + 2.0))
                             .w(px(width))
                             .h(px(14.0))
+                            .opacity(label_opacity)
                             .overflow_hidden()
                             .child(
                                 div()
@@ -948,6 +972,7 @@ pub fn render_chart(
                         .top(px(rect.y + 2.0))
                         .w(px(width))
                         .overflow_hidden()
+                        .opacity(label_opacity)
                         .flex()
                         .flex_col()
                         .child(
@@ -1419,6 +1444,10 @@ fn paint_treemap_mapped(
         if boost > 0.0 {
             color = mix_color(color, palette::hover_color(color), boost);
         }
+        let dim = selection.spotlight * (1.0 - boost) * SPOTLIGHT_DIM;
+        if dim > 0.001 {
+            color = mix_color(color, rgb(SPOTLIGHT_COLOR), dim);
+        }
         window.paint_quad(quad(
             bounds,
             px(0.0),
@@ -1475,31 +1504,32 @@ fn paint_treemap_mapped(
             origin: point(origin.x + px(x), origin.y + px(y)),
             size: size(px(w), px(h)),
         };
-        let glow_strength = sel.max(hover * 0.75);
+        let glow_strength = sel.max(hover * 0.65);
         let glow_color = if sel > 0.01 {
             accent_hover()
         } else {
             rgb(0xf4f6fa)
         };
-        for &(spread, ring_width, alpha_factor) in &GLOW_RINGS {
-            let spread = spread * (0.6 + 0.4 * glow_strength);
+        for (index, layer_alpha) in GLOW_LAYER_ALPHA.iter().enumerate() {
+            let spread = (2.0 + index as f32 * 2.0) * (0.35 + 0.65 * glow_strength);
+            let expand = spread + GLOW_LAYER_WIDTH * 0.5;
             let ring_bounds = Bounds {
-                origin: point(origin.x + px(x - spread), origin.y + px(y - spread)),
-                size: size(px(w + spread * 2.0), px(h + spread * 2.0)),
+                origin: point(origin.x + px(x - expand), origin.y + px(y - expand)),
+                size: size(px(w + expand * 2.0), px(h + expand * 2.0)),
             };
-            let ring_alpha = alpha_factor * glow_strength * alpha;
+            let ring_alpha = layer_alpha * glow_strength * alpha;
             let ring_color: Hsla = with_alpha(glow_color, ring_alpha).into();
             window.paint_quad(quad(
                 ring_bounds,
                 px(0.0),
                 with_alpha(bg_chart(), 0.0),
-                px(ring_width.min(spread)),
+                px(GLOW_LAYER_WIDTH),
                 ring_color,
                 BorderStyle::Solid,
             ));
         }
-        let border_w = 2.5 * sel.max(hover) + 1.5 * sel;
-        let border_alpha = (0.85 * hover).max(sel) * alpha;
+        let border_w = 2.0 * sel.max(hover) + 2.0 * sel;
+        let border_alpha = (0.9 * hover).max(sel) * alpha;
         let light = if sel > 0.01 {
             accent_hover()
         } else {
@@ -1514,6 +1544,24 @@ fn paint_treemap_mapped(
             outline,
             BorderStyle::Solid,
         ));
+        if sel > 0.01 {
+            let inset = border_w + 0.5;
+            if w > inset * 2.0 + 1.0 && h > inset * 2.0 + 1.0 {
+                let inner_bounds = Bounds {
+                    origin: point(origin.x + px(x + inset), origin.y + px(y + inset)),
+                    size: size(px(w - inset * 2.0), px(h - inset * 2.0)),
+                };
+                let dark: Hsla = with_alpha(rgb(0x05070a), 0.75 * sel * alpha).into();
+                window.paint_quad(quad(
+                    inner_bounds,
+                    px(0.0),
+                    with_alpha(bg_chart(), 0.0),
+                    px(1.0),
+                    dark,
+                    BorderStyle::Solid,
+                ));
+            }
+        }
     }
 }
 
@@ -1667,9 +1715,6 @@ fn paint_sunburst_layer(
         let r1 = sector.r1 * scale;
         let a0 = sector.a0 + rotation;
         let a1 = sector.a1 + rotation;
-        let Some(path) = sector_path(cx, cy, r0, r1, a0, a1) else {
-            continue;
-        };
         let sel = selection.strength(sector.node_id);
         let hover = if hovered == Some(sector.node_id) {
             1.0
@@ -1681,12 +1726,23 @@ fn paint_sunburst_layer(
         if boost > 0.0 {
             color = mix_color(color, palette::hover_color(color), boost);
         }
+        let dim = selection.spotlight * (1.0 - boost) * SPOTLIGHT_DIM;
+        if dim > 0.001 {
+            color = mix_color(color, rgb(SPOTLIGHT_COLOR), dim);
+        }
+        let mid = (a0 + a1) * 0.5;
+        let shift = SELECTION_SHIFT * sel;
+        let sx = cx + mid.cos() * shift;
+        let sy = cy + mid.sin() * shift;
+        let Some(path) = sector_path(sx, sy, r0, r1, a0, a1) else {
+            continue;
+        };
         window.paint_path(path, with_alpha(color, alpha));
         if marked.is_some_and(|set| set.contains(&sector.node_id)) {
-            if let Some(overlay) = sector_path(cx, cy, r0, r1, a0, a1) {
+            if let Some(overlay) = sector_path(sx, sy, r0, r1, a0, a1) {
                 window.paint_path(overlay, with_alpha(danger(), 0.30 * alpha));
             }
-            if let Some(outline) = sector_outline_path(cx, cy, r0, r1, a0, a1, 2.0) {
+            if let Some(outline) = sector_outline_path(sx, sy, r0, r1, a0, a1, 2.0) {
                 window.paint_path(outline, with_alpha(danger(), 0.95 * alpha));
             }
         }
@@ -1709,35 +1765,56 @@ fn paint_sunburst_layer(
         let a1 = sector.a1 + rotation;
         let sweep = (a1 - a0).max(0.0);
         let mid_r = ((r0 + r1) * 0.5).max(1.0);
-        let glow_strength = sel.max(hover * 0.75);
+        let mid = (a0 + a1) * 0.5;
+        let shift = SELECTION_SHIFT * sel;
+        let hx = cx + mid.cos() * shift;
+        let hy = cy + mid.sin() * shift;
+        let glow_strength = sel.max(hover * 0.65);
         let glow_color = if sel > 0.01 {
             accent_hover()
         } else {
             rgb(0xf4f6fa)
         };
-        for &(spread, ring_width, alpha_factor) in &GLOW_RINGS {
-            let spread = spread * (0.6 + 0.4 * glow_strength);
-            let pad = ((spread * 0.6) / mid_r)
+        for (index, layer_alpha) in GLOW_LAYER_ALPHA.iter().enumerate() {
+            let spread = (2.0 + index as f32 * 2.0) * (0.35 + 0.65 * glow_strength);
+            let pad = ((spread + GLOW_LAYER_WIDTH * 0.5) / mid_r)
                 .min(sweep * 0.25)
                 .min(((TAU - sweep) * 0.5).max(0.0));
             let gr0 = (r0 - spread).max(layout.center_radius * scale);
             let gr1 = r1 + spread;
-            let ring_alpha = alpha_factor * glow_strength * alpha;
+            let ring_alpha = layer_alpha * glow_strength * alpha;
             if let Some(ring) =
-                sector_outline_path(cx, cy, gr0, gr1, a0 - pad, a1 + pad, ring_width.min(spread))
+                sector_outline_path(hx, hy, gr0, gr1, a0 - pad, a1 + pad, GLOW_LAYER_WIDTH)
             {
                 window.paint_path(ring, with_alpha(glow_color, ring_alpha));
             }
         }
-        let border_w = 2.5 * sel.max(hover) + 1.5 * sel;
-        let border_alpha = (0.85 * hover).max(sel) * alpha;
+        let border_w = 2.0 * sel.max(hover) + 2.0 * sel;
+        let border_alpha = (0.9 * hover).max(sel) * alpha;
         let light = if sel > 0.01 {
             accent_hover()
         } else {
             rgb(0xf4f6fa)
         };
-        if let Some(outline) = sector_outline_path(cx, cy, r0, r1, a0, a1, border_w) {
+        if let Some(outline) = sector_outline_path(hx, hy, r0, r1, a0, a1, border_w) {
             window.paint_path(outline, with_alpha(light, border_alpha));
+        }
+        if sel > 0.01 {
+            let inset = border_w * 0.5 + 1.0;
+            let ir0 = r0 + inset;
+            let ir1 = r1 - inset;
+            if ir1 > ir0 + 1.0 {
+                let pad_in = if sweep >= TAU - 1e-4 {
+                    0.0
+                } else {
+                    (inset / mid_r).min(sweep * 0.25)
+                };
+                if let Some(inner) =
+                    sector_outline_path(hx, hy, ir0, ir1, a0 + pad_in, a1 - pad_in, 1.0)
+                {
+                    window.paint_path(inner, with_alpha(rgb(0x05070a), 0.75 * sel * alpha));
+                }
+            }
         }
     }
 }
