@@ -11,14 +11,15 @@ use gpui::{
     Rgba, Window, canvas, div, point, px, quad, rgb, rgba, size, svg,
 };
 
-use crate::app::AppView;
+use crate::app::{AppView, ScanState};
+use crate::scan::ScanMode;
 use crate::scan::tree::NodeId;
 use crate::ui::icons;
 use crate::ui::{
-    TOOLBAR_H, accent, accent_hover, bg_chart, bg_panel, border, danger, text_muted, text_primary,
-    text_secondary,
+    TOOLBAR_H, accent, accent_hover, bg_chart, bg_panel, bg_panel_alt, border, button_base, danger,
+    danger_button, text_muted, text_primary, text_secondary, toggle_button,
 };
-use crate::util::format::{format_bytes, format_percent};
+use crate::util::format::{format_bytes, format_count, format_percent};
 use crate::viz::ViewMode;
 use crate::viz::palette;
 use crate::viz::sunburst::{MAX_RINGS, MIN_RINGS, SunburstLayout};
@@ -407,6 +408,237 @@ fn render_level_slider(view: &AppView, cx: &mut Context<AppView>) -> AnyElement 
         .into_any_element()
 }
 
+fn scan_mode_label(mode: ScanMode) -> &'static str {
+    match mode {
+        ScanMode::MftFast => "MFT 快速扫描",
+        ScanMode::Standard => "标准扫描",
+        ScanMode::Auto => "自动",
+    }
+}
+
+/// Centered guidance shown when there is no chart to paint: initial welcome,
+/// scan in progress, failure/cancel, or an empty directory.
+fn render_empty_state(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+    let mut icon = icons::DISK;
+    let mut icon_color = text_muted();
+    let title: String;
+    let subtitle: String;
+    let mut detail: Option<String> = None;
+    let mut path_line: Option<String> = None;
+    let mut show_pick = false;
+    let mut show_rescan = false;
+    let mut show_cancel = false;
+    let mut show_drives = false;
+
+    if let Some(tree) = &view.tree {
+        icon = icons::FOLDER;
+        title = "此目录为空".into();
+        subtitle = "这里没有可显示的文件或文件夹，可以重新扫描或选择其他文件夹。".into();
+        path_line = Some(tree.root_path.display().to_string());
+        show_rescan = true;
+        show_pick = true;
+    } else {
+        match &view.scan_state {
+            ScanState::Scanning {
+                root,
+                mode,
+                files,
+                dirs,
+                bytes,
+                current,
+                ..
+            } => {
+                icon_color = accent();
+                title = "正在扫描…".into();
+                subtitle = format!("{} · {}", scan_mode_label(*mode), root.display());
+                detail = Some(format!(
+                    "文件 {} · 文件夹 {} · 已扫描 {}",
+                    format_count(*files),
+                    format_count(*dirs),
+                    format_bytes(*bytes)
+                ));
+                if !current.is_empty() {
+                    path_line = Some(current.clone());
+                }
+                show_cancel = true;
+            }
+            ScanState::Failed(message) => {
+                icon = icons::CIRCLE_ALERT;
+                icon_color = danger();
+                title = "扫描失败".into();
+                subtitle = "无法完成此位置的扫描，可以重试或选择其他文件夹。".into();
+                detail = Some(message.clone());
+                show_rescan = view.last_scan_path.is_some();
+                show_pick = true;
+            }
+            ScanState::Cancelled => {
+                title = "已取消扫描".into();
+                subtitle = "扫描已停止，可以重新扫描或选择其他文件夹。".into();
+                show_rescan = view.last_scan_path.is_some();
+                show_pick = true;
+            }
+            ScanState::Idle | ScanState::Finished { .. } => {
+                title = "开始分析磁盘空间".into();
+                subtitle = "选择一个磁盘或文件夹，也可以把文件夹直接拖到窗口中。".into();
+                show_pick = true;
+                show_drives = true;
+            }
+        }
+    }
+
+    let mut actions = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .flex_wrap();
+    if show_pick {
+        actions = actions.child(
+            toggle_button("empty-pick-folder", "选择文件夹", true)
+                .on_click(cx.listener(|view, _, _, cx| view.pick_folder(cx))),
+        );
+    }
+    if show_rescan {
+        actions = actions.child(
+            button_base("empty-rescan", "重新扫描", true)
+                .on_click(cx.listener(|view, _, _, cx| view.rescan(cx))),
+        );
+    }
+    if show_cancel {
+        actions = actions.child(
+            danger_button("empty-cancel", "取消扫描", true)
+                .on_click(cx.listener(|view, _, _, cx| view.cancel_scan(cx))),
+        );
+    }
+
+    let drive_row = (show_drives && !view.drives.is_empty()).then(|| {
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .flex_wrap();
+        for drive in view.drives.iter().take(4) {
+            let root = drive.root.clone();
+            row = row.child(
+                button_base(
+                    ("empty-drive", drive.letter as usize),
+                    format!("扫描 {}", drive.mount()),
+                    true,
+                )
+                .on_click(cx.listener(move |view, _, _, cx| view.start_scan(root.clone(), cx))),
+            );
+        }
+        row
+    });
+
+    let mut content = div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap_3()
+        .max_w(px(520.0))
+        .px_6()
+        .text_center()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(72.0))
+                .rounded_full()
+                .bg(bg_panel_alt())
+                .border_1()
+                .border_color(border())
+                .child(svg().data(icon).size(px(34.0)).text_color(icon_color)),
+        )
+        .child(
+            div()
+                .text_size(px(20.0))
+                .line_height(px(28.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(text_primary())
+                .child(title),
+        )
+        .child(
+            div()
+                .text_sm()
+                .line_height(px(22.0))
+                .text_color(text_secondary())
+                .max_w(px(440.0))
+                .whitespace_normal()
+                .child(subtitle),
+        );
+
+    if let Some(detail) = detail {
+        content = content.child(
+            div()
+                .text_xs()
+                .line_height(px(18.0))
+                .text_color(if matches!(view.scan_state, ScanState::Failed(_)) {
+                    danger()
+                } else {
+                    text_secondary()
+                })
+                .max_w(px(460.0))
+                .whitespace_normal()
+                .child(detail),
+        );
+    }
+    if let Some(path) = path_line {
+        content = content.child(
+            div()
+                .text_xs()
+                .line_height(px(18.0))
+                .text_color(text_muted())
+                .max_w(px(520.0))
+                .whitespace_normal()
+                .child(path),
+        );
+    }
+
+    content = content.child(actions);
+    if let Some(drive_row) = drive_row {
+        content = content.child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(text_muted())
+                        .child("或直接扫描磁盘"),
+                )
+                .child(drive_row),
+        );
+    }
+    if matches!(view.scan_state, ScanState::Idle) && view.tree.is_none() {
+        content = content.child(
+            div()
+                .text_xs()
+                .text_color(text_muted())
+                .child("支持圆环图 / 方块图切换 · 点击目录可下钻查看"),
+        );
+    }
+
+    div()
+        .absolute()
+        .left(px(0.0))
+        .top(px(0.0))
+        .w_full()
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(content)
+        .into_any_element()
+}
+
 pub fn render_chart(
     view: &AppView,
     cx: &mut Context<AppView>,
@@ -450,6 +682,12 @@ pub fn render_chart(
     let center_opacity = anim.as_ref().map(|(_, _, eased, _)| *eased).unwrap_or(1.0);
     let paint_anim = anim.clone();
     let paint_treemap_anim = treemap_anim;
+    let tree_empty = view.tree.is_some()
+        && layout.as_ref().is_some_and(|layout| match layout {
+            ChartLayout::Treemap(l) => l.rects.is_empty(),
+            ChartLayout::Sunburst(l) => l.sectors.is_empty(),
+        });
+    let show_empty_state = view.tree.is_none() || tree_empty;
 
     let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _cx: &mut App| {
         let Some(layout) = &paint_layout else {
@@ -548,7 +786,7 @@ pub fn render_chart(
         )
         .child(canvas(move |_, _, _| {}, paint).size_full());
 
-    if view.view_mode == ViewMode::Sunburst && view.tree.is_some() {
+    if view.view_mode == ViewMode::Sunburst && !show_empty_state {
         container = container.child(render_level_slider(view, cx));
     }
 
@@ -669,7 +907,9 @@ pub fn render_chart(
     }
 
     // Center info overlay for the sunburst.
-    if let (Some(tree), Some(ChartLayout::Sunburst(l))) = (view.tree.as_ref(), layout.as_ref()) {
+    if !show_empty_state
+        && let (Some(tree), Some(ChartLayout::Sunburst(l))) = (view.tree.as_ref(), layout.as_ref())
+    {
         let focus_node = tree.node(view.focus);
         let r = l.center_radius;
         let name_size = (r * 0.19).clamp(14.0, 20.0);
@@ -856,29 +1096,10 @@ pub fn render_chart(
         );
     }
 
-    // Hint when the tree is empty.
-    if view.tree.is_some() && layout.is_some() {
-        let empty = match layout.as_ref() {
-            Some(ChartLayout::Treemap(l)) => l.rects.is_empty(),
-            Some(ChartLayout::Sunburst(l)) => l.sectors.is_empty(),
-            None => true,
-        };
-        if empty {
-            container = container.child(
-                div()
-                    .absolute()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(text_secondary())
-                            .child("此目录为空或没有可显示的内容"),
-                    ),
-            );
-        }
+    // Guidance overlay when there is nothing to paint: no scan yet, scanning,
+    // failure/cancel, or an empty directory.
+    if show_empty_state {
+        container = container.child(render_empty_state(view, cx));
     }
 
     container.into_any_element()
@@ -1178,6 +1399,9 @@ fn paint_sunburst(
     marked: Option<&HashSet<NodeId>>,
     window: &mut Window,
 ) {
+    if layout.sectors.is_empty() {
+        return;
+    }
     paint_sunburst_layer(
         layout,
         origin,
