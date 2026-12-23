@@ -96,6 +96,9 @@ const GLOW_LAYER_WIDTH: f32 = 4.0;
 const SPOTLIGHT_DIM: f32 = 0.28;
 const SPOTLIGHT_COLOR: u32 = 0x06080c;
 const SELECTION_SHIFT: f32 = 3.0;
+const HATCH_SPACING: f32 = 14.0;
+const HATCH_COLOR: u32 = 0xff6b70;
+const HATCH_SHADOW: u32 = 0x4a0f13;
 
 fn mix_color(a: Rgba, b: Rgba, t: f32) -> Rgba {
     let t = t.clamp(0.0, 1.0);
@@ -104,6 +107,184 @@ fn mix_color(a: Rgba, b: Rgba, t: f32) -> Rgba {
         g: a.g + (b.g - a.g) * t,
         b: a.b + (b.b - a.b) * t,
         a: a.a + (b.a - a.a) * t,
+    }
+}
+
+fn push_unique(pts: &mut [(f32, f32); 4], count: &mut usize, point: (f32, f32)) {
+    if *count < 4
+        && !pts[..*count]
+            .iter()
+            .any(|&(x, y)| (x - point.0).abs() < 0.01 && (y - point.1).abs() < 0.01)
+    {
+        pts[*count] = point;
+        *count += 1;
+    }
+}
+
+/// Diagonal red hatch clipped to a rectangle (treemap tiles).
+fn paint_hatch_rect(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    alpha: f32,
+) {
+    if w < 16.0 || h < 16.0 || alpha <= 0.01 {
+        return;
+    }
+    let x0 = x;
+    let y0 = y;
+    let x1 = x + w;
+    let y1 = y + h;
+    let start = ((x0 - y1) / HATCH_SPACING).floor() as i32;
+    let end = ((x1 - y0) / HATCH_SPACING).ceil() as i32;
+    let mut dark = PathBuilder::stroke(px(3.0));
+    let mut bright = PathBuilder::stroke(px(1.6));
+    let mut any = false;
+    for i in start..=end {
+        let c = i as f32 * HATCH_SPACING;
+        let mut pts = [(0.0f32, 0.0f32); 4];
+        let mut count = 0usize;
+        let yy = x0 - c;
+        if yy >= y0 && yy <= y1 {
+            push_unique(&mut pts, &mut count, (x0, yy));
+        }
+        let yy = x1 - c;
+        if yy >= y0 && yy <= y1 {
+            push_unique(&mut pts, &mut count, (x1, yy));
+        }
+        let xx = c + y0;
+        if xx >= x0 && xx <= x1 {
+            push_unique(&mut pts, &mut count, (xx, y0));
+        }
+        let xx = c + y1;
+        if xx >= x0 && xx <= x1 {
+            push_unique(&mut pts, &mut count, (xx, y1));
+        }
+        if count >= 2 {
+            let p0 = point(origin.x + px(pts[0].0), origin.y + px(pts[0].1));
+            let p1 = point(origin.x + px(pts[1].0), origin.y + px(pts[1].1));
+            dark.move_to(p0);
+            dark.line_to(p1);
+            bright.move_to(p0);
+            bright.line_to(p1);
+            any = true;
+        }
+    }
+    if any {
+        if let Ok(path) = dark.build() {
+            window.paint_path(path, with_alpha(rgb(HATCH_SHADOW), 0.55 * alpha));
+        }
+        if let Ok(path) = bright.build() {
+            window.paint_path(path, with_alpha(rgb(HATCH_COLOR), 0.85 * alpha));
+        }
+    }
+}
+
+/// Diagonal red hatch clipped to an annular sector (sunburst).
+#[allow(clippy::too_many_arguments)]
+fn paint_hatch_sector(
+    window: &mut Window,
+    cx: f32,
+    cy: f32,
+    r0: f32,
+    r1: f32,
+    a0: f32,
+    a1: f32,
+    alpha: f32,
+) {
+    let sweep = a1 - a0;
+    let mid_r = (r0 + r1) * 0.5;
+    if sweep <= 1e-4 || r1 - r0 < 16.0 || sweep * mid_r < 20.0 || alpha <= 0.01 {
+        return;
+    }
+    let inv_sqrt2 = std::f32::consts::FRAC_1_SQRT_2;
+    let c_min = (cx - r1) - (cy + r1);
+    let c_max = (cx + r1) - (cy - r1);
+    let start = (c_min / HATCH_SPACING).floor() as i32;
+    let end = (c_max / HATCH_SPACING).ceil() as i32;
+    let full = sweep >= TAU - 1e-4;
+    let sample_step = 2.5;
+    let mut dark = PathBuilder::stroke(px(3.0));
+    let mut bright = PathBuilder::stroke(px(1.6));
+    let mut any = false;
+    for i in start..=end {
+        let c = i as f32 * HATCH_SPACING;
+        let delta = (cx - cy - c) * 0.5;
+        let dist = delta.abs() * std::f32::consts::SQRT_2;
+        if dist >= r1 {
+            continue;
+        }
+        let half = (r1 * r1 - dist * dist).sqrt();
+        let fx = cx - delta;
+        let fy = cy + delta;
+        let t_start = -half;
+        let t_end = half;
+        let mut run_start: Option<f32> = None;
+        let mut t = t_start;
+        loop {
+            let sx = fx + t * inv_sqrt2;
+            let sy = fy + t * inv_sqrt2;
+            let dx = sx - cx;
+            let dy = sy - cy;
+            let r = (dx * dx + dy * dy).sqrt();
+            let inside = if r >= r0 && r <= r1 + 0.05 {
+                if full {
+                    true
+                } else {
+                    let mut rel = dy.atan2(dx) - a0;
+                    while rel < 0.0 {
+                        rel += TAU;
+                    }
+                    while rel >= TAU {
+                        rel -= TAU;
+                    }
+                    rel <= sweep + 1e-4
+                }
+            } else {
+                false
+            };
+            if inside {
+                if run_start.is_none() {
+                    run_start = Some(t);
+                }
+            } else if let Some(rs) = run_start.take()
+                && t - rs >= 2.0
+            {
+                let p0 = point(px(fx + rs * inv_sqrt2), px(fy + rs * inv_sqrt2));
+                let p1 = point(px(fx + t * inv_sqrt2), px(fy + t * inv_sqrt2));
+                dark.move_to(p0);
+                dark.line_to(p1);
+                bright.move_to(p0);
+                bright.line_to(p1);
+                any = true;
+            }
+            if t >= t_end {
+                break;
+            }
+            t = (t + sample_step).min(t_end);
+        }
+        if let Some(rs) = run_start
+            && t_end - rs >= 2.0
+        {
+            let p0 = point(px(fx + rs * inv_sqrt2), px(fy + rs * inv_sqrt2));
+            let p1 = point(px(fx + t_end * inv_sqrt2), px(fy + t_end * inv_sqrt2));
+            dark.move_to(p0);
+            dark.line_to(p1);
+            bright.move_to(p0);
+            bright.line_to(p1);
+            any = true;
+        }
+    }
+    if any {
+        if let Ok(path) = dark.build() {
+            window.paint_path(path, with_alpha(rgb(HATCH_SHADOW), 0.55 * alpha));
+        }
+        if let Ok(path) = bright.build() {
+            window.paint_path(path, with_alpha(rgb(HATCH_COLOR), 0.85 * alpha));
+        }
     }
 }
 
@@ -705,7 +886,8 @@ pub fn render_chart(
     let layout = view.chart_state.borrow().layout.clone();
     let hovered = view.hovered;
     let detail_hovered = view.detail_hovered;
-    let highlight = hovered.or(detail_hovered);
+    let basket_hovered = view.basket_hovered;
+    let highlight = hovered.or(detail_hovered).or(basket_hovered);
     let selected = view.selected.filter(|&id| id != view.focus);
     let selection = if let Some(anim) = &view.selection_anim {
         let raw = (anim.start.elapsed().as_secs_f32() / SELECTION_ANIM_DURATION.as_secs_f32())
@@ -740,7 +922,7 @@ pub fn render_chart(
         }
         _ => None,
     };
-    let paint_hovered_header = hovered_header.or(detail_hovered);
+    let paint_hovered_header = hovered_header.or(detail_hovered).or(basket_hovered);
     let anim = if view.view_mode == ViewMode::Sunburst {
         view.sunburst_anim.as_ref().map(|a| {
             let raw = (a.start.elapsed().as_secs_f32() / SUNBURST_ANIM_DURATION.as_secs_f32())
@@ -843,18 +1025,28 @@ pub fn render_chart(
         .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _window, cx| {
             let hit = node_at(view, event.position);
             let new_pos = hit.map(|_| local_point(view, event.position));
-            if view.hovered != hit || view.hover_pos != new_pos || view.detail_hovered.is_some() {
+            if view.hovered != hit
+                || view.hover_pos != new_pos
+                || view.detail_hovered.is_some()
+                || view.basket_hovered.is_some()
+            {
                 view.hovered = hit;
                 view.hover_pos = new_pos;
                 view.detail_hovered = None;
+                view.basket_hovered = None;
                 cx.notify();
             }
         }))
         .on_mouse_exit(cx.listener(|view, _event: &MouseExitEvent, _window, cx| {
-            if view.hovered.is_some() || view.hover_pos.is_some() || view.detail_hovered.is_some() {
+            if view.hovered.is_some()
+                || view.hover_pos.is_some()
+                || view.detail_hovered.is_some()
+                || view.basket_hovered.is_some()
+            {
                 view.hovered = None;
                 view.hover_pos = None;
                 view.detail_hovered = None;
+                view.basket_hovered = None;
                 cx.notify();
             }
         }))
@@ -1478,13 +1670,31 @@ fn paint_treemap_mapped(
             ));
         }
         if marked.is_some_and(|set| set.contains(&r.node_id)) {
-            let overlay: Hsla = with_alpha(danger(), 0.95 * alpha).into();
+            let tint: Hsla = with_alpha(danger(), 0.95 * alpha).into();
             window.paint_quad(quad(
                 bounds,
                 px(0.0),
-                with_alpha(danger(), 0.30 * alpha),
+                with_alpha(danger(), 0.20 * alpha),
+                px(0.0),
+                tint,
+                BorderStyle::Solid,
+            ));
+            paint_hatch_rect(
+                window,
+                origin,
+                x,
+                y + header,
+                w,
+                (h - header).max(0.0),
+                alpha,
+            );
+            let border: Hsla = with_alpha(danger(), 0.95 * alpha).into();
+            window.paint_quad(quad(
+                bounds,
+                px(0.0),
+                with_alpha(bg_chart(), 0.0),
                 px(2.0),
-                overlay,
+                border,
                 BorderStyle::Solid,
             ));
         }
@@ -1746,8 +1956,9 @@ fn paint_sunburst_layer(
         window.paint_path(path, with_alpha(color, alpha));
         if marked.is_some_and(|set| set.contains(&sector.node_id)) {
             if let Some(overlay) = sector_path(sx, sy, r0, r1, a0, a1) {
-                window.paint_path(overlay, with_alpha(danger(), 0.30 * alpha));
+                window.paint_path(overlay, with_alpha(danger(), 0.20 * alpha));
             }
+            paint_hatch_sector(window, sx, sy, r0, r1, a0, a1, alpha);
             if let Some(outline) = sector_outline_path(sx, sy, r0, r1, a0, a1, 2.0) {
                 window.paint_path(outline, with_alpha(danger(), 0.95 * alpha));
             }

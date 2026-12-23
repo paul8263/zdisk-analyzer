@@ -69,6 +69,8 @@ pub struct AppView {
     pub hovered: Option<NodeId>,
     /// Node highlighted from the details panel (no chart tooltip).
     pub detail_hovered: Option<NodeId>,
+    /// Node highlighted from the delete basket list (no chart tooltip).
+    pub basket_hovered: Option<NodeId>,
     /// Cursor position in chart-local coordinates while hovering a tile.
     pub hover_pos: Option<(f32, f32)>,
     pub selected: Option<NodeId>,
@@ -119,6 +121,7 @@ impl AppView {
             focus: 0,
             hovered: None,
             detail_hovered: None,
+            basket_hovered: None,
             hover_pos: None,
             selected: None,
             view_mode: ViewMode::Sunburst,
@@ -231,6 +234,7 @@ impl AppView {
         self.last_scan_path = Some(path.clone());
         self.hovered = None;
         self.detail_hovered = None;
+        self.basket_hovered = None;
         self.hover_pos = None;
         self.selected = None;
         self.selection_anim = None;
@@ -356,6 +360,7 @@ impl AppView {
                 self.focus = 0;
                 self.hovered = None;
                 self.detail_hovered = None;
+                self.basket_hovered = None;
                 self.hover_pos = None;
                 self.selected = None;
                 self.scan_cancel = None;
@@ -497,8 +502,27 @@ impl AppView {
         }
     }
 
+    pub fn set_basket_hover(&mut self, node_id: Option<NodeId>, cx: &mut Context<Self>) {
+        if self.basket_hovered != node_id {
+            self.basket_hovered = node_id;
+            if node_id.is_some() {
+                self.hovered = None;
+                self.hover_pos = None;
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn clear_basket_hover_if(&mut self, node_id: NodeId, cx: &mut Context<Self>) {
+        if self.basket_hovered == Some(node_id) {
+            self.basket_hovered = None;
+            cx.notify();
+        }
+    }
+
     pub fn handle_chart_click(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         self.detail_hovered = None;
+        self.basket_hovered = None;
         if self.confirm_delete_all {
             return;
         }
@@ -594,6 +618,7 @@ impl AppView {
         if self.basket_open != open {
             self.basket_open = open;
             self.hovered = None;
+            self.basket_hovered = None;
             self.hover_pos = None;
             if !open {
                 self.basket_resize = None;
@@ -798,6 +823,9 @@ impl AppView {
         if let Some(item) = self.basket.unmark_key(key) {
             if let Some(nid) = item.node_id {
                 self.marked_nodes.remove(&nid);
+                if self.basket_hovered == Some(nid) {
+                    self.basket_hovered = None;
+                }
             }
             if self.basket.is_empty() {
                 self.basket_open = false;
@@ -814,6 +842,9 @@ impl AppView {
         if let Some(item) = self.basket.remove_index(index) {
             if let Some(nid) = item.node_id {
                 self.marked_nodes.remove(&nid);
+                if self.basket_hovered == Some(nid) {
+                    self.basket_hovered = None;
+                }
             }
             if self.basket.is_empty() {
                 self.basket_open = false;
@@ -828,6 +859,7 @@ impl AppView {
         }
         self.basket.clear();
         self.marked_nodes.clear();
+        self.basket_hovered = None;
         self.basket_open = false;
         cx.notify();
     }
@@ -864,6 +896,7 @@ impl AppView {
         self.selected = Some(node_id);
         self.hovered = None;
         self.detail_hovered = None;
+        self.basket_hovered = None;
         cx.notify();
     }
 
@@ -950,6 +983,7 @@ impl AppView {
                 }
                 if self.basket.is_empty() {
                     self.basket_open = false;
+                    self.basket_hovered = None;
                 }
             }
             Err(message) => {
@@ -1008,6 +1042,12 @@ impl AppView {
             .is_some_and(|h| !tree.is_ancestor(tree.root, h))
         {
             self.detail_hovered = None;
+        }
+        if self
+            .basket_hovered
+            .is_some_and(|h| !tree.is_ancestor(tree.root, h))
+        {
+            self.basket_hovered = None;
         }
         self.tree_revision += 1;
         *self.chart_state.borrow_mut() = ChartState::default();

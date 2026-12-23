@@ -253,6 +253,7 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                     .child(format_bytes(item.size)),
             );
 
+            let hover_node = item.node_id;
             let row = div()
                 .id(("basket-row", index))
                 .flex()
@@ -264,6 +265,13 @@ pub fn render_basket(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .flex_none()
                 .border_b_1()
                 .border_color(border())
+                .on_hover(cx.listener(move |view, hovered: &bool, _window, cx| {
+                    if *hovered {
+                        view.set_basket_hover(hover_node, cx);
+                    } else if let Some(id) = hover_node {
+                        view.clear_basket_hover_if(id, cx);
+                    }
+                }))
                 .child(main)
                 .child(
                     button_base(("basket-remove", index), "移除", !deleting).when(
