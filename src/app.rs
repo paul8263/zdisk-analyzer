@@ -71,6 +71,8 @@ pub struct AppView {
     pub hover_pos: Option<(f32, f32)>,
     pub selected: Option<NodeId>,
     pub view_mode: ViewMode,
+    /// Maximum number of rings shown by the sunburst view (1..=5).
+    pub sunburst_rings: u32,
     pub scan_mode: ScanMode,
     pub scan_state: ScanState,
     pub scan_cancel: Option<Arc<AtomicBool>>,
@@ -114,6 +116,7 @@ impl AppView {
             hover_pos: None,
             selected: None,
             view_mode: ViewMode::Sunburst,
+            sunburst_rings: crate::viz::sunburst::DEFAULT_RINGS,
             scan_mode: if is_admin {
                 ScanMode::Auto
             } else {
@@ -372,6 +375,19 @@ impl AppView {
     pub fn set_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
         if self.view_mode != mode {
             self.view_mode = mode;
+            cx.notify();
+        }
+    }
+
+    pub fn set_sunburst_rings(&mut self, rings: u32, cx: &mut Context<Self>) {
+        let rings = rings.clamp(
+            crate::viz::sunburst::MIN_RINGS,
+            crate::viz::sunburst::MAX_RINGS,
+        );
+        if self.sunburst_rings != rings {
+            self.sunburst_rings = rings;
+            self.hovered = None;
+            self.hover_pos = None;
             cx.notify();
         }
     }

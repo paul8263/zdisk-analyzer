@@ -5,7 +5,10 @@ use gpui::Rgba;
 use crate::scan::tree::{NodeId, Tree};
 use crate::viz::palette;
 
-pub const MAX_DEPTH: u32 = 5;
+/// Ring count limits for the sunburst view.
+pub const MIN_RINGS: u32 = 1;
+pub const MAX_RINGS: u32 = 5;
+pub const DEFAULT_RINGS: u32 = 2;
 /// Minimum angular width of a sector, in radians.
 pub const MIN_SWEEP: f32 = 0.008;
 /// Minimum arc length at the middle of the ring, in pixels.
@@ -59,11 +62,12 @@ pub struct SunburstLayout {
 impl SunburstLayout {
     /// Lay out a DaisyDisk-style sunburst: the focused node sits in the center
     /// disc, its children form the first ring, and deeper descendants occupy
-    /// outer rings.
-    pub fn compute(tree: &Tree, focus: NodeId, width: f32, height: f32) -> Self {
+    /// outer rings up to `rings` rings.
+    pub fn compute(tree: &Tree, focus: NodeId, width: f32, height: f32, rings: u32) -> Self {
         let center_x = width * 0.5;
         let center_y = height * 0.5;
-        let outer_radius = width.min(height) * 0.5 - 8.0;
+        let rings = rings.clamp(MIN_RINGS, MAX_RINGS);
+        let outer_radius = (width * 0.5 - 8.0).min(height * 0.5 - 8.0);
         if outer_radius < 40.0 {
             return Self {
                 center_x,
@@ -72,7 +76,7 @@ impl SunburstLayout {
             };
         }
         let center_radius = outer_radius * CENTER_RATIO;
-        let band = (outer_radius - center_radius) / MAX_DEPTH as f32;
+        let band = (outer_radius - center_radius) / rings as f32;
         let mut layout = Self {
             sectors: Vec::new(),
             center_x,
@@ -80,7 +84,7 @@ impl SunburstLayout {
             center_radius,
             outer_radius,
         };
-        layout.layout_children(tree, focus, 0.0, TAU, 1, None, center_radius, band);
+        layout.layout_children(tree, focus, 0.0, TAU, 1, None, center_radius, band, rings);
         layout
     }
 
@@ -95,8 +99,9 @@ impl SunburstLayout {
         parent_color_index: Option<usize>,
         center_radius: f32,
         band: f32,
+        max_depth: u32,
     ) {
-        if depth > MAX_DEPTH || a1 <= a0 {
+        if depth > max_depth || a1 <= a0 {
             return;
         }
         let positive: Vec<(NodeId, u64)> = tree
@@ -145,7 +150,7 @@ impl SunburstLayout {
                 color_index,
             });
             let node = tree.node(node_id);
-            if depth < MAX_DEPTH && node.is_dir() && !node.children.is_empty() {
+            if depth < max_depth && node.is_dir() && !node.children.is_empty() {
                 self.layout_children(
                     tree,
                     node_id,
@@ -155,6 +160,7 @@ impl SunburstLayout {
                     Some(color_index),
                     center_radius,
                     band,
+                    max_depth,
                 );
             }
         }
@@ -212,7 +218,7 @@ mod tests {
     #[test]
     fn first_ring_covers_full_circle() {
         let tree = tree_from(files(&[500, 300, 200]));
-        let layout = SunburstLayout::compute(&tree, 0, 600.0, 600.0);
+        let layout = SunburstLayout::compute(&tree, 0, 600.0, 600.0, DEFAULT_RINGS);
         assert_eq!(layout.sectors.len(), 3);
         let total: f32 = layout.sectors.iter().map(|s| s.sweep()).sum();
         assert!((total - TAU).abs() < 1e-4, "total = {total}");
@@ -249,7 +255,7 @@ mod tests {
             }],
         };
         let tree = Tree::from_raw(PathBuf::from(r"C:\data"), "data".to_string(), root);
-        let layout = SunburstLayout::compute(&tree, 0, 600.0, 600.0);
+        let layout = SunburstLayout::compute(&tree, 0, 600.0, 600.0, DEFAULT_RINGS);
         assert_eq!(layout.sectors.len(), 3);
         let dir = &layout.sectors[0];
         let a = &layout.sectors[1];
@@ -294,18 +300,16 @@ mod tests {
             }],
         };
         let tree = Tree::from_raw(PathBuf::from(r"C:\data"), "data".to_string(), root);
-        let layout = SunburstLayout::compute(&tree, 0, 600.0, 600.0);
-        assert_eq!(layout.sectors.len(), 3);
+        let layout = SunburstLayout::compute(&tree, 0, 600.0, 600.0, DEFAULT_RINGS);
+        assert_eq!(layout.sectors.len(), 2);
         let colors: Vec<usize> = layout.sectors.iter().map(|s| s.color_index).collect();
         assert_ne!(colors[0], colors[1]);
-        assert_ne!(colors[1], colors[2]);
-        assert_ne!(colors[0], colors[2]);
     }
 
     #[test]
     fn hit_test_resolves_ring_angle_and_center() {
         let tree = tree_from(files(&[500, 500]));
-        let layout = SunburstLayout::compute(&tree, 0, 600.0, 600.0);
+        let layout = SunburstLayout::compute(&tree, 0, 600.0, 600.0, DEFAULT_RINGS);
         let s0 = &layout.sectors[0];
         let p = |s: &Sector| {
             let a = s.mid_angle();
@@ -328,7 +332,7 @@ mod tests {
     fn tiny_sectors_are_skipped() {
         let sizes: Vec<u64> = (0..2000).map(|_| 1).collect();
         let tree = tree_from(files(&sizes));
-        let layout = SunburstLayout::compute(&tree, 0, 600.0, 600.0);
+        let layout = SunburstLayout::compute(&tree, 0, 600.0, 600.0, DEFAULT_RINGS);
         assert!(
             layout.sectors.len() < 50,
             "{} sectors",
@@ -350,8 +354,32 @@ mod tests {
             };
         }
         let tree = tree_from(vec![node]);
-        let layout = SunburstLayout::compute(&tree, 0, 800.0, 800.0);
-        assert!(layout.sectors.iter().all(|s| s.depth <= MAX_DEPTH));
-        assert_eq!(layout.sectors.len(), MAX_DEPTH as usize);
+        let layout = SunburstLayout::compute(&tree, 0, 800.0, 800.0, MAX_RINGS);
+        assert!(layout.sectors.iter().all(|s| s.depth <= MAX_RINGS));
+        assert_eq!(layout.sectors.len(), MAX_RINGS as usize);
+    }
+
+    #[test]
+    fn ring_setting_controls_how_many_levels_are_shown() {
+        let mut node = RawNode::file("leaf.bin", 100, None);
+        for i in 0..6 {
+            node = RawNode {
+                name: format!("d{i}").into(),
+                kind: NodeKind::Dir,
+                size: 0,
+                modified: None,
+                error_count: 0,
+                children: vec![node],
+            };
+        }
+        let tree = tree_from(vec![node]);
+        let one = SunburstLayout::compute(&tree, 0, 800.0, 800.0, MIN_RINGS);
+        assert_eq!(one.sectors.len(), 1);
+        assert!(one.sectors.iter().all(|s| s.depth == 1));
+        let three = SunburstLayout::compute(&tree, 0, 800.0, 800.0, 3);
+        assert_eq!(three.sectors.len(), 3);
+        assert!(three.sectors.iter().all(|s| s.depth <= 3));
+        // Radii grow with the ring setting while still filling the same disc.
+        assert!((three.outer_radius - one.outer_radius).abs() < 1e-3);
     }
 }

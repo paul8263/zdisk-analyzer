@@ -28,6 +28,7 @@ pub struct ChartKey {
     pub revision: u64,
     pub focus: NodeId,
     pub mode: ViewMode,
+    pub rings: u32,
     pub width_bits: u32,
     pub height_bits: u32,
 }
@@ -87,6 +88,7 @@ pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) {
         revision: view.tree_revision,
         focus: view.focus,
         mode: view.view_mode,
+        rings: view.sunburst_rings,
         width_bits: width.to_bits(),
         height_bits: height.to_bits(),
     };
@@ -102,7 +104,11 @@ pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) {
             &tree, view.focus, width, height,
         ))),
         ViewMode::Sunburst => ChartLayout::Sunburst(Rc::new(SunburstLayout::compute(
-            &tree, view.focus, width, height,
+            &tree,
+            view.focus,
+            width,
+            height,
+            view.sunburst_rings,
         ))),
     };
 
