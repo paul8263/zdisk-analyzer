@@ -5,6 +5,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, IntoElement, Rgba, div, px, relative};
 
 use crate::app::{AppView, DetailChildSort};
+use crate::i18n;
 use crate::scan::tree::{FileAttributes, NodeId, NodeKind, Tree};
 use crate::ui::{
     DETAILS_W, accent, accent_hover, bg_hover, bg_panel, bg_panel_alt, border, button_base, danger,
@@ -39,34 +40,34 @@ fn stat_row(label: &'static str, value: String) -> impl IntoElement {
 fn attribute_badges(attributes: FileAttributes) -> Vec<(&'static str, Rgba)> {
     let mut badges = Vec::new();
     if attributes.readonly {
-        badges.push(("只读", text_secondary()));
+        badges.push((i18n::tr("只读", "Read-only"), text_secondary()));
     }
     if attributes.hidden {
-        badges.push(("隐藏", warning()));
+        badges.push((i18n::tr("隐藏", "Hidden"), warning()));
     }
     if attributes.system {
-        badges.push(("系统", danger()));
+        badges.push((i18n::tr("系统", "System"), danger()));
     }
     if attributes.archive {
-        badges.push(("归档", text_muted()));
+        badges.push((i18n::tr("归档", "Archive"), text_muted()));
     }
     if attributes.compressed {
-        badges.push(("压缩", accent()));
+        badges.push((i18n::tr("压缩", "Compressed"), accent()));
     }
     if attributes.sparse {
-        badges.push(("稀疏", accent_hover()));
+        badges.push((i18n::tr("稀疏", "Sparse"), accent_hover()));
     }
     if attributes.encrypted {
-        badges.push(("加密", crate::ui::success()));
+        badges.push((i18n::tr("加密", "Encrypted"), crate::ui::success()));
     }
     if attributes.offline {
-        badges.push(("脱机", text_secondary()));
+        badges.push((i18n::tr("脱机", "Offline"), text_secondary()));
     }
     if attributes.temporary {
-        badges.push(("临时", warning()));
+        badges.push((i18n::tr("临时", "Temporary"), warning()));
     }
     if attributes.reparse_point {
-        badges.push(("重解析点", text_secondary()));
+        badges.push((i18n::tr("重解析点", "Reparse point"), text_secondary()));
     }
     badges
 }
@@ -85,7 +86,7 @@ fn attributes_row(attributes: FileAttributes) -> impl IntoElement {
                 .text_xs()
                 .text_color(text_muted())
                 .flex_none()
-                .child("属性"),
+                .child(i18n::tr("属性", "Attributes")),
         )
         .when(empty, |el| {
             el.child(
@@ -93,7 +94,7 @@ fn attributes_row(attributes: FileAttributes) -> impl IntoElement {
                     .text_xs()
                     .text_color(text_secondary())
                     .flex_none()
-                    .child("普通"),
+                    .child(i18n::tr("普通", "Normal")),
             )
         })
         .when(!empty, |el| {
@@ -207,7 +208,7 @@ pub fn compute_insights(tree: &Tree, root: NodeId) -> DirectoryInsights {
         }
         let label = match &node.kind {
             NodeKind::File { ext: Some(ext) } => format!(".{ext}"),
-            _ => "无扩展名".to_string(),
+            _ => i18n::tr("无扩展名", "(no extension)").to_string(),
         };
         let entry = by_ext.entry(label).or_insert((0, 0));
         entry.0 += node.size;
@@ -245,13 +246,22 @@ fn format_relative_time(modified: u64) -> String {
         .unwrap_or(modified);
     let diff = now.saturating_sub(modified);
     if diff < 60 {
-        "刚刚".to_string()
+        i18n::tr("刚刚", "just now").to_string()
     } else if diff < 3600 {
-        format!("{} 分钟前", diff / 60)
+        i18n::tr_string(
+            format!("{} 分钟前", diff / 60),
+            format!("{} min ago", diff / 60),
+        )
     } else if diff < 86_400 {
-        format!("{} 小时前", diff / 3600)
+        i18n::tr_string(
+            format!("{} 小时前", diff / 3600),
+            format!("{} h ago", diff / 3600),
+        )
     } else if diff < 86_400 * 7 {
-        format!("{} 天前", diff / 86_400)
+        i18n::tr_string(
+            format!("{} 天前", diff / 86_400),
+            format!("{} d ago", diff / 86_400),
+        )
     } else {
         format_time(modified)
     }
@@ -281,9 +291,12 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     };
 
     let kind_label = match &node.kind {
-        NodeKind::Dir => "文件夹".to_string(),
-        NodeKind::File { ext: Some(ext) } => format!("文件 · .{ext}"),
-        NodeKind::File { ext: None } => "文件".to_string(),
+        NodeKind::Dir => i18n::tr("文件夹", "Folder").to_string(),
+        NodeKind::File { ext: Some(ext) } => i18n::tr_string(
+            format!("文件 · .{ext}"),
+            format!("File · .{ext}"),
+        ),
+        NodeKind::File { ext: None } => i18n::tr("文件", "File").to_string(),
     };
 
     let header = div()
@@ -297,7 +310,7 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(text_muted())
-                .child("详情"),
+                .child(i18n::tr("详情", "Details")),
         )
         .child(
             div()
@@ -310,7 +323,7 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .cursor_pointer()
                 .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
                 .on_click(cx.listener(|view, _, _, cx| view.clear_selection(cx)))
-                .child("取消选中"),
+                .child(i18n::tr("取消选中", "Deselect")),
         );
 
     let mut body = div()
@@ -342,7 +355,7 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(danger())
-                            .child("已标记待删除"),
+                            .child(i18n::tr("已标记待删除", "Marked for deletion")),
                     )
                 })
                 .when(!marked_here && marked_parent.is_some(), |el| {
@@ -350,7 +363,10 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                         div()
                             .text_xs()
                             .text_color(warning())
-                            .child("已包含在待删除目录中"),
+                            .child(i18n::tr(
+                                "已包含在待删除目录中",
+                                "Inside a marked folder",
+                            )),
                     )
                 }),
         )
@@ -367,11 +383,20 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                         .text_color(text_primary())
                         .child(format_bytes(node.size)),
                 )
-                .child(div().text_xs().text_color(text_secondary()).child(format!(
-                    "占当前视图 {} · 占总扫描量 {}",
-                    format_percent(node.size, focus.size.max(1)),
-                    format_percent(node.size, root.size.max(1)),
-                ))),
+                .child(div().text_xs().text_color(text_secondary()).child(
+                    i18n::tr_string(
+                        format!(
+                            "占当前视图 {} · 占总扫描量 {}",
+                            format_percent(node.size, focus.size.max(1)),
+                            format_percent(node.size, root.size.max(1)),
+                        ),
+                        format!(
+                            "{} of current view · {} of total scan",
+                            format_percent(node.size, focus.size.max(1)),
+                            format_percent(node.size, root.size.max(1)),
+                        ),
+                    ),
+                )),
         )
         .child(div().h(px(1.0)).w_full().bg(border()).flex_none());
 
@@ -395,7 +420,7 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                         .text_xs()
                         .text_color(text_muted())
                         .flex_none()
-                        .child("所在目录"),
+                        .child(i18n::tr("所在目录", "Folder")),
                 )
                 .child(
                     div()
@@ -431,28 +456,38 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         );
         stats = stats
             .child(stat_row(
-                "占父目录",
+                i18n::tr("占父目录", "Of parent"),
                 format_percent(node.size, parent.size.max(1)),
             ))
             .child(stat_row(
-                "同级排名",
-                format!(
-                    "第 {} 大 / 共 {} 项",
-                    rank_in_parent(tree, parent_id, node_id),
-                    parent.children.len()
+                i18n::tr("同级排名", "Rank"),
+                i18n::tr_string(
+                    format!(
+                        "第 {} 大 / 共 {} 项",
+                        rank_in_parent(tree, parent_id, node_id),
+                        parent.children.len()
+                    ),
+                    format!(
+                        "#{} of {} siblings",
+                        rank_in_parent(tree, parent_id, node_id),
+                        parent.children.len()
+                    ),
                 ),
             ));
     }
     if node.is_dir() {
         stats = stats
-            .child(stat_row("包含文件", format_count(node.file_count as u64)))
             .child(stat_row(
-                "包含文件夹",
+                i18n::tr("包含文件", "Files"),
+                format_count(node.file_count as u64),
+            ))
+            .child(stat_row(
+                i18n::tr("包含文件夹", "Folders"),
                 format_count(node.dir_count.saturating_sub(1) as u64),
             ));
         if node.file_count > 0 {
             stats = stats.child(stat_row(
-                "平均文件大小",
+                i18n::tr("平均文件大小", "Avg file size"),
                 format_bytes(node.size / node.file_count as u64),
             ));
         }
@@ -482,7 +517,7 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                             .text_xs()
                             .text_color(text_muted())
                             .flex_none()
-                            .child("最大子项"),
+                            .child(i18n::tr("最大子项", "Largest child")),
                     )
                     .child(
                         div()
@@ -496,22 +531,25 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         }
     } else {
         if let Some(modified) = node.modified {
-            stats = stats.child(stat_row("修改时间", format_time(modified)));
+            stats = stats.child(stat_row(
+                i18n::tr("修改时间", "Modified"),
+                format_time(modified),
+            ));
         }
         if let NodeKind::File { ext: Some(ext) } = &node.kind {
-            stats = stats.child(stat_row("扩展名", format!(".{ext}")));
+            stats = stats.child(stat_row(i18n::tr("扩展名", "Extension"), format!(".{ext}")));
         }
     }
     stats = stats
         .child(stat_row(
-            "创建时间",
+            i18n::tr("创建时间", "Created"),
             node.metadata
                 .created
                 .map(format_time)
                 .unwrap_or_else(|| "—".to_string()),
         ))
         .child(stat_row(
-            "访问时间",
+            i18n::tr("访问时间", "Accessed"),
             node.metadata
                 .accessed
                 .map(format_time)
@@ -529,7 +567,7 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                     div()
                         .text_xs()
                         .text_color(warning())
-                        .child("无法读取的项目"),
+                        .child(i18n::tr("无法读取的项目", "Unreadable items")),
                 )
                 .child(
                     div()
@@ -543,15 +581,27 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
 
     if node.is_dir() && !node.children.is_empty() {
         let mark_children_action = if marked_here || marked_parent.is_some() {
-            Some(("已包含在待删除目录中".to_string(), false))
+            Some((
+                i18n::tr("已包含在待删除目录中", "Inside a marked folder").to_string(),
+                false,
+            ))
         } else if node
             .children
             .iter()
             .all(|id| view.marked_nodes.contains(id))
         {
-            Some(("子项已全部标记".to_string(), false))
+            Some((
+                i18n::tr("子项已全部标记", "All children marked").to_string(),
+                false,
+            ))
         } else {
-            Some((format!("全部标记 ({})", node.children.len()), true))
+            Some((
+                i18n::tr_string(
+                    format!("全部标记 ({})", node.children.len()),
+                    format!("Mark All ({})", node.children.len()),
+                ),
+                true,
+            ))
         };
         let mut children_header = div()
             .flex()
@@ -566,7 +616,7 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(text_muted())
                     .flex_none()
-                    .child("主要子项"),
+                    .child(i18n::tr("主要子项", "Top children")),
             );
         if let Some((label, enabled)) = mark_children_action {
             children_header = children_header.child(
@@ -620,11 +670,11 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
             .items_center()
             .gap_1()
             .flex_none()
-            .child(div().text_xs().text_color(text_muted()).child("排序"));
+            .child(div().text_xs().text_color(text_muted()).child(i18n::tr("排序", "Sort")));
         for (index, (sort, label)) in [
-            (DetailChildSort::Size, "大小"),
-            (DetailChildSort::Name, "名称"),
-            (DetailChildSort::Modified, "时间"),
+            (DetailChildSort::Size, i18n::tr("大小", "Size")),
+            (DetailChildSort::Name, i18n::tr("名称", "Name")),
+            (DetailChildSort::Modified, i18n::tr("时间", "Time")),
         ]
         .into_iter()
         .enumerate()
@@ -661,9 +711,12 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
             .child(sort_links);
         if total_children > 10 {
             let toggle_label = if view.detail_children_expanded {
-                "收起".to_string()
+                i18n::tr("收起", "Collapse").to_string()
             } else {
-                format!("展开全部 ({total_children})")
+                i18n::tr_string(
+                    format!("展开全部 ({total_children})"),
+                    format!("Show All ({total_children})"),
+                )
             };
             children_controls = children_controls.child(
                 div()
@@ -759,7 +812,10 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                     .text_xs()
                     .text_color(text_muted())
                     .flex_none()
-                    .child(format!("仅显示前 {max_shown} 项，共 {total_children} 项")),
+                    .child(i18n::tr_string(
+                        format!("仅显示前 {max_shown} 项，共 {total_children} 项"),
+                        format!("Showing first {max_shown} of {total_children}"),
+                    )),
             );
         }
     }
@@ -772,7 +828,10 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                     .text_xs()
                     .text_color(text_muted())
                     .flex_none()
-                    .child("正在统计文件类型与最大文件…"),
+                    .child(i18n::tr(
+                        "正在统计文件类型与最大文件…",
+                        "Analyzing file types and largest files…",
+                    )),
             );
     }
 
@@ -786,7 +845,7 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(text_muted())
                         .flex_none()
-                        .child("文件类型 Top 5"),
+                        .child(i18n::tr("文件类型 Top 5", "File Types Top 5")),
                 );
             let mut list = div().flex().flex_col().gap_2().flex_none();
             for (index, (label, size, count)) in insights.extensions.iter().enumerate() {
@@ -823,11 +882,19 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                                     .text_color(text_secondary())
                                     .flex_none()
                                     .whitespace_nowrap()
-                                    .child(format!(
-                                        "{} · {} · {} 个",
-                                        format_bytes(*size),
-                                        format_percent(*size, node.size.max(1)),
-                                        format_count(*count as u64)
+                                    .child(i18n::tr_string(
+                                        format!(
+                                            "{} · {} · {} 个",
+                                            format_bytes(*size),
+                                            format_percent(*size, node.size.max(1)),
+                                            format_count(*count as u64)
+                                        ),
+                                        format!(
+                                            "{} · {} · {} files",
+                                            format_bytes(*size),
+                                            format_percent(*size, node.size.max(1)),
+                                            format_count(*count as u64)
+                                        ),
                                     )),
                             ),
                     )
@@ -859,7 +926,7 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(text_muted())
                         .flex_none()
-                        .child("最大文件 Top 5"),
+                        .child(i18n::tr("最大文件 Top 5", "Largest Files Top 5")),
                 );
             let mut list = div().flex().flex_col().gap_2().flex_none();
             for (file_id, size) in &insights.largest_files {
@@ -946,7 +1013,7 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(text_muted())
                         .flex_none()
-                        .child("最近修改 Top 5"),
+                        .child(i18n::tr("最近修改 Top 5", "Recently Modified Top 5")),
                 );
             let mut list = div().flex().flex_col().gap_2().flex_none();
             for (file_id, size, modified) in &insights.recent_files {
@@ -1001,17 +1068,24 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let is_root = node_id == tree.root;
     let can_mark = !is_root && !view.deleting;
     let mark_button = if marked_here {
-        button_base("mark-selected", "取消标记", !view.deleting).when(!view.deleting, |el| {
-            el.on_click(cx.listener(move |view, _, _, cx| view.toggle_mark_node(node_id, cx)))
-        })
+        button_base("mark-selected", i18n::tr("取消标记", "Unmark"), !view.deleting).when(
+            !view.deleting,
+            |el| el.on_click(cx.listener(move |view, _, _, cx| view.toggle_mark_node(node_id, cx))),
+        )
     } else if let Some(ancestor) = marked_parent {
-        button_base("mark-selected", "取消标记父目录", !view.deleting).when(!view.deleting, |el| {
+        button_base(
+            "mark-selected",
+            i18n::tr("取消标记父目录", "Unmark Parent"),
+            !view.deleting,
+        )
+        .when(!view.deleting, |el| {
             el.on_click(cx.listener(move |view, _, _, cx| view.unmark_node(ancestor, cx)))
         })
     } else {
-        danger_button("mark-selected", "标记待删除", can_mark).when(can_mark, |el| {
-            el.on_click(cx.listener(move |view, _, _, cx| view.toggle_mark_node(node_id, cx)))
-        })
+        danger_button("mark-selected", i18n::tr("标记待删除", "Mark for Deletion"), can_mark).when(
+            can_mark,
+            |el| el.on_click(cx.listener(move |view, _, _, cx| view.toggle_mark_node(node_id, cx))),
+        )
     };
 
     let mut footer = div().flex().flex_col().gap_3().flex_none();
@@ -1020,7 +1094,10 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
             div()
                 .text_xs()
                 .text_color(warning())
-                .child("正在批量删除待删除项…"),
+                .child(i18n::tr(
+                    "正在批量删除待删除项…",
+                    "Deleting marked items…",
+                )),
         );
     }
 
@@ -1046,7 +1123,11 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .flex_row()
                 .gap_2()
                 .child(
-                    button_base("reveal-selected", "打开所在位置", !view.deleting)
+                    button_base(
+                        "reveal-selected",
+                        i18n::tr("打开所在位置", "Show in Explorer"),
+                        !view.deleting,
+                    )
                         .flex_1()
                         .on_click(cx.listener(|view, _, _, cx| view.reveal_selected(cx))),
                 )
@@ -1078,7 +1159,7 @@ pub fn render_details(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                         .cursor_pointer()
                         .hover(|s| s.text_color(accent_hover()))
                         .on_click(cx.listener(|view, _, _, cx| view.copy_selected_path(cx)))
-                        .child("复制路径"),
+                        .child(i18n::tr("复制路径", "Copy Path")),
                 ),
         )
         .into_any_element()

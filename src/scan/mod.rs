@@ -24,9 +24,9 @@ impl ScanMode {
     #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
-            ScanMode::Auto => "自动",
-            ScanMode::Standard => "标准扫描",
-            ScanMode::MftFast => "快速扫描 (MFT)",
+            ScanMode::Auto => crate::i18n::tr("自动", "Auto"),
+            ScanMode::Standard => crate::i18n::tr("标准扫描", "Standard scan"),
+            ScanMode::MftFast => crate::i18n::tr("快速扫描 (MFT)", "Fast scan (MFT)"),
         }
     }
 }
@@ -154,8 +154,9 @@ impl ScanHandle {
             let outcome = if effective == ScanMode::MftFast {
                 match mft::scan(&path, &ctx) {
                     ScanOutcome::Failed(reason) => {
-                        let _ = ctx.tx.send(ScanEvent::Notice(format!(
-                            "快速扫描失败：{reason}，已改用标准扫描"
+                        let _ = ctx.tx.send(ScanEvent::Notice(crate::i18n::tr_string(
+                            format!("快速扫描失败：{reason}，已改用标准扫描"),
+                            format!("Fast scan failed: {reason}; fell back to standard scan"),
                         )));
                         ctx.reset_progress();
                         effective = ScanMode::Standard;
@@ -203,8 +204,9 @@ fn resolve_mode(path: &std::path::Path, requested: ScanMode, ctx: &ScanContext) 
         ScanMode::MftFast => match mft::can_use_mft(path) {
             Ok(()) => ScanMode::MftFast,
             Err(reason) => {
-                let _ = ctx.tx.send(ScanEvent::Notice(format!(
-                    "快速扫描不可用：{reason}，已改用标准扫描"
+                let _ = ctx.tx.send(ScanEvent::Notice(crate::i18n::tr_string(
+                    format!("快速扫描不可用：{reason}，已改用标准扫描"),
+                    format!("Fast scan unavailable: {reason}; using standard scan"),
                 )));
                 ScanMode::Standard
             }

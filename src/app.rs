@@ -14,6 +14,7 @@ use gpui::{
 
 use crate::analysis::duplicates::{self, DuplicateEvent, DuplicateGroup, DuplicatePhase};
 use crate::analysis::large_files::{self, LargeFilesResult, LargeSort};
+use crate::i18n::{self, Lang, LanguagePref};
 use crate::platform;
 use crate::scan::basket::{DeleteBasket, MarkResult, MarkState, MarkedItem, normalize_key};
 use crate::scan::drives::{DriveInfo, list_drives};
@@ -167,6 +168,9 @@ pub struct AppView {
     pub confirm_delete_all: bool,
     pub confirm_mark_children: Option<NodeId>,
     pub show_about: bool,
+    pub language_pref: LanguagePref,
+    pub lang: Lang,
+    pub language_menu_open: bool,
     pub context_menu: Option<ChartContextMenu>,
     pub relaunching: bool,
     pub deleting: bool,
@@ -197,6 +201,9 @@ impl AppView {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let is_admin = platform::is_admin();
+        let language_pref = i18n::load_pref();
+        let lang = i18n::resolve_pref(language_pref);
+        i18n::set_lang(lang);
         let mut view = Self {
             drives: list_drives(),
             is_admin,
@@ -249,6 +256,9 @@ impl AppView {
             confirm_delete_all: false,
             confirm_mark_children: None,
             show_about: false,
+            language_pref,
+            lang,
+            language_menu_open: false,
             context_menu: None,
             relaunching: false,
             deleting: false,
@@ -338,7 +348,14 @@ impl AppView {
             return;
         }
         if !path.is_dir() {
-            self.show_toast(format!("{} 不是文件夹", path.display()), true, cx);
+            self.show_toast(
+                i18n::tr_string(
+                    format!("{} 不是文件夹", path.display()),
+                    format!("{} is not a folder", path.display()),
+                ),
+                true,
+                cx,
+            );
             return;
         }
         if let Some(cancel) = self.scan_cancel.take() {
@@ -409,7 +426,7 @@ impl AppView {
     pub fn cancel_scan(&mut self, cx: &mut Context<Self>) {
         if let Some(cancel) = &self.scan_cancel {
             cancel.store(true, Ordering::Relaxed);
-            self.show_toast("正在取消扫描…", false, cx);
+            self.show_toast(i18n::tr("正在取消扫描…", "Cancelling scan…"), false, cx);
         }
     }
 
@@ -417,7 +434,7 @@ impl AppView {
         let (tx, rx) = flume::bounded(1);
         std::thread::spawn(move || {
             let picked = rfd::FileDialog::new()
-                .set_title("选择要分析的文件夹")
+                .set_title(i18n::tr("选择要分析的文件夹", "Choose a folder to analyze"))
                 .pick_folder();
             let _ = tx.send(picked);
         });
@@ -513,12 +530,19 @@ impl AppView {
             ScanEvent::Failed(message) => {
                 self.scan_cancel = None;
                 self.scan_state = ScanState::Failed(message.clone());
-                self.show_toast(format!("扫描失败：{message}"), true, cx);
+                self.show_toast(
+                    i18n::tr_string(
+                        format!("扫描失败：{message}"),
+                        format!("Scan failed: {message}"),
+                    ),
+                    true,
+                    cx,
+                );
             }
             ScanEvent::Cancelled => {
                 self.scan_cancel = None;
                 self.scan_state = ScanState::Cancelled;
-                self.show_toast("已取消扫描", false, cx);
+                self.show_toast(i18n::tr("已取消扫描", "Scan cancelled"), false, cx);
             }
         }
     }
@@ -788,7 +812,11 @@ impl AppView {
     pub fn cancel_duplicate_scan(&mut self, cx: &mut Context<Self>) {
         if let Some(cancel) = &self.duplicate_cancel {
             cancel.store(true, Ordering::Relaxed);
-            self.show_toast("正在取消重复文件检测…", false, cx);
+            self.show_toast(
+                i18n::tr("正在取消重复文件检测…", "Cancelling duplicate scan…"),
+                false,
+                cx,
+            );
         }
     }
 
@@ -1022,8 +1050,9 @@ impl AppView {
             if let Some(path) = check_path
                 && let Err(reason) = crate::scan::mft::can_use_mft(&path)
             {
-                warning = Some(format!(
-                    "快速扫描不可用：{reason}（扫描时将自动回退标准模式）"
+                warning = Some(i18n::tr_string(
+                    format!("快速扫描不可用：{reason}（扫描时将自动回退标准模式）"),
+                    format!("Fast scan unavailable: {reason} (falls back to standard mode when scanning)"),
                 ));
             }
         }
@@ -1335,7 +1364,7 @@ impl AppView {
         };
         let path = tree.path_of(node_id);
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.display().to_string()));
-        self.show_toast("已复制路径", false, cx);
+        self.show_toast(i18n::tr("已复制路径", "Path copied"), false, cx);
     }
 
     fn ensure_details_insights(&mut self, cx: &mut Context<Self>) {
@@ -1419,6 +1448,25 @@ impl AppView {
             self.show_about = false;
             cx.notify();
         }
+    }
+
+    pub fn set_language_menu_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.language_menu_open != open {
+            self.language_menu_open = open;
+            cx.notify();
+        }
+    }
+
+    pub fn set_language_pref(&mut self, pref: LanguagePref, cx: &mut Context<Self>) {
+        self.language_menu_open = false;
+        if self.language_pref != pref {
+            self.language_pref = pref;
+            let lang = i18n::resolve_pref(pref);
+            i18n::set_lang(lang);
+            self.lang = lang;
+            i18n::save_pref(pref);
+        }
+        cx.notify();
     }
 
     pub fn set_basket_open(&mut self, open: bool, cx: &mut Context<Self>) {
@@ -1578,7 +1626,11 @@ impl AppView {
             return;
         };
         if node_id == tree.root {
-            self.show_toast("不能标记扫描根目录", true, cx);
+            self.show_toast(
+                i18n::tr("不能标记扫描根目录", "Cannot mark the scan root"),
+                true,
+                cx,
+            );
             return;
         }
         let path = tree.path_of(node_id);
@@ -1626,23 +1678,41 @@ impl AppView {
                 })
                 .detach();
                 let message = if removed_descendants.is_empty() {
-                    format!("已标记待删除：{}（{}）", node.name, format_bytes(node.size))
+                    i18n::tr_string(
+                        format!("已标记待删除：{}（{}）", node.name, format_bytes(node.size)),
+                        format!("Marked for deletion: {} ({})", node.name, format_bytes(node.size)),
+                    )
                 } else {
-                    format!(
-                        "已标记待删除：{}（{}），并合并了 {} 个已标记子项",
-                        node.name,
-                        format_bytes(node.size),
-                        removed_descendants.len()
+                    i18n::tr_string(
+                        format!(
+                            "已标记待删除：{}（{}），并合并了 {} 个已标记子项",
+                            node.name,
+                            format_bytes(node.size),
+                            removed_descendants.len()
+                        ),
+                        format!(
+                            "Marked for deletion: {} ({}) and merged {} marked children",
+                            node.name,
+                            format_bytes(node.size),
+                            removed_descendants.len()
+                        ),
                     )
                 };
                 self.show_toast(message, false, cx);
             }
             MarkResult::AlreadyMarked => {
-                self.show_toast("该项目已在待删除列表中", false, cx);
+                self.show_toast(
+                    i18n::tr("该项目已在待删除列表中", "This item is already marked for deletion"),
+                    false,
+                    cx,
+                );
             }
             MarkResult::InsideMarkedDir(ancestor) => {
                 self.show_toast(
-                    format!("已包含在待删除目录中：{}", ancestor.display()),
+                    i18n::tr_string(
+                        format!("已包含在待删除目录中：{}", ancestor.display()),
+                        format!("Already inside a marked folder: {}", ancestor.display()),
+                    ),
                     false,
                     cx,
                 );
@@ -1675,7 +1745,14 @@ impl AppView {
                 self.basket_open = false;
                 self.reset_basket_controls();
             }
-            self.show_toast(format!("已取消标记：{}", item.name), false, cx);
+            self.show_toast(
+                i18n::tr_string(
+                    format!("已取消标记：{}", item.name),
+                    format!("Unmarked: {}", item.name),
+                ),
+                false,
+                cx,
+            );
         }
         cx.notify();
     }
@@ -1745,7 +1822,11 @@ impl AppView {
             }
         }
         let Some(node_id) = node_id else {
-            self.show_toast("该路径不在当前扫描结果中", false, cx);
+            self.show_toast(
+                i18n::tr("该路径不在当前扫描结果中", "This path is not in the current scan results"),
+                false,
+                cx,
+            );
             return;
         };
         self.hovered = None;
@@ -1828,7 +1909,7 @@ impl AppView {
         }
         let path = tree.path_of(node_id);
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.display().to_string()));
-        self.show_toast("已复制路径", false, cx);
+        self.show_toast(i18n::tr("已复制路径", "Path copied"), false, cx);
     }
 
     pub fn context_rescan_directory(&mut self, node_id: NodeId, cx: &mut Context<Self>) {
@@ -1885,7 +1966,11 @@ impl AppView {
             return;
         }
         if self.marked_nodes.contains(&parent_id) || self.marked_parent(parent_id).is_some() {
-            self.show_toast("该目录已包含在待删除列表中", false, cx);
+            self.show_toast(
+                i18n::tr("该目录已包含在待删除列表中", "This folder is already in the deletion list"),
+                false,
+                cx,
+            );
             return;
         }
         let mut count = 0u64;
@@ -1898,7 +1983,7 @@ impl AppView {
             total += tree.node(child_id).size;
         }
         if count == 0 {
-            self.show_toast("子项已全部标记", false, cx);
+            self.show_toast(i18n::tr("子项已全部标记", "All children are already marked"), false, cx);
             return;
         }
         if count > 100 || total > 10 * 1024 * 1024 * 1024 {
@@ -1971,12 +2056,15 @@ impl AppView {
             self.basket_search_focus = false;
             self.rebuild_marked_nodes();
             self.show_toast(
-                format!("已标记 {added} 项子项（{}）", format_bytes(added_bytes)),
+                i18n::tr_string(
+                    format!("已标记 {added} 项子项（{}）", format_bytes(added_bytes)),
+                    format!("Marked {added} children ({})", format_bytes(added_bytes)),
+                ),
                 false,
                 cx,
             );
         } else {
-            self.show_toast("子项已全部标记", false, cx);
+            self.show_toast(i18n::tr("子项已全部标记", "All children are already marked"), false, cx);
         }
         cx.notify();
     }
@@ -2122,19 +2210,37 @@ impl AppView {
             let bytes = self.delete_bytes;
             let message = if retry {
                 if failure == 0 {
-                    format!("重试成功：{success} 项（{}）", format_bytes(bytes))
+                    i18n::tr_string(
+                        format!("重试成功：{success} 项（{}）", format_bytes(bytes)),
+                        format!("Retry succeeded: {success} items ({})", format_bytes(bytes)),
+                    )
                 } else {
-                    format!(
-                        "重试完成：成功 {success} 项（{}），{failure} 项仍失败",
-                        format_bytes(bytes)
+                    i18n::tr_string(
+                        format!(
+                            "重试完成：成功 {success} 项（{}），{failure} 项仍失败",
+                            format_bytes(bytes)
+                        ),
+                        format!(
+                            "Retry finished: {success} succeeded ({}), {failure} still failed",
+                            format_bytes(bytes)
+                        ),
                     )
                 }
             } else if failure == 0 {
-                format!("已移入回收站：{success} 项（{}）", format_bytes(bytes))
+                i18n::tr_string(
+                    format!("已移入回收站：{success} 项（{}）", format_bytes(bytes)),
+                    format!("Moved to Recycle Bin: {success} items ({})", format_bytes(bytes)),
+                )
             } else {
-                format!(
-                    "已移入回收站：{success} 项（{}），{failure} 项失败",
-                    format_bytes(bytes)
+                i18n::tr_string(
+                    format!(
+                        "已移入回收站：{success} 项（{}），{failure} 项失败",
+                        format_bytes(bytes)
+                    ),
+                    format!(
+                        "Moved to Recycle Bin: {success} items ({}), {failure} failed",
+                        format_bytes(bytes)
+                    ),
                 )
             };
             self.show_toast(message, failure > 0, cx);
@@ -2244,6 +2350,12 @@ impl AppView {
         if self.show_about {
             if key == "escape" {
                 self.close_about(cx);
+            }
+            return;
+        }
+        if self.language_menu_open {
+            if key == "escape" {
+                self.set_language_menu_open(false, cx);
             }
             return;
         }
@@ -2518,6 +2630,9 @@ impl Render for AppView {
         }
         if let Some(menu) = self.context_menu {
             root = root.child(dialog::render_context_menu(self, menu, window, cx));
+        }
+        if self.language_menu_open {
+            root = root.child(dialog::render_language_menu(self, cx));
         }
         if self.show_about {
             root = root.child(dialog::render_about(self, cx));

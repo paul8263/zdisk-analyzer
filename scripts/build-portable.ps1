@@ -18,6 +18,7 @@ New-Item -ItemType Directory -Path $stage -Force | Out-Null
 
 Copy-Item (Join-Path $root "target\release\zdisk-analyzer.exe") (Join-Path $stage "zdisk-analyzer.exe")
 Copy-Item (Join-Path $root "README.md") (Join-Path $stage "README.md")
+Copy-Item (Join-Path $root "README_CN.md") (Join-Path $stage "README_CN.md")
 
 $zip = Join-Path $dist "$name.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }

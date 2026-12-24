@@ -7,9 +7,10 @@ use gpui::{
 };
 
 use crate::app::{AppView, ChartContextMenu};
+use crate::i18n::{self, LanguagePref};
 use crate::ui::{
-    STATUS_H, accent, bg_hover, bg_panel, bg_panel_alt, border, button_base, danger, danger_button,
-    overlay, text_muted, text_primary, text_secondary,
+    STATUS_H, TITLEBAR_H, TOOLBAR_H, accent, bg_hover, bg_panel, bg_panel_alt, border, button_base,
+    danger, danger_button, overlay, text_muted, text_primary, text_secondary,
 };
 use crate::util::format::format_bytes;
 
@@ -59,7 +60,10 @@ pub fn render_confirm_delete(view: &AppView, cx: &mut Context<AppView>) -> AnyEl
             div()
                 .text_xs()
                 .text_color(text_muted())
-                .child(format!("… 还有 {} 项", count - 5)),
+                .child(i18n::tr_string(
+                    format!("… 还有 {} 项", count - 5),
+                    format!("… and {} more", count - 5),
+                )),
         );
     }
 
@@ -90,20 +94,29 @@ pub fn render_confirm_delete(view: &AppView, cx: &mut Context<AppView>) -> AnyEl
                         .text_lg()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(text_primary())
-                        .child("全部删除到回收站？"),
+                        .child(i18n::tr(
+                            "全部删除到回收站？",
+                            "Move all items to the Recycle Bin?",
+                        )),
                 )
                 .child(
                     div()
                         .text_sm()
                         .text_color(text_secondary())
-                        .child(format!("共 {count} 项 · {}", format_bytes(total))),
+                        .child(i18n::tr_string(
+                            format!("共 {count} 项 · {}", format_bytes(total)),
+                            format!("{count} items · {}", format_bytes(total)),
+                        )),
                 )
                 .child(preview)
                 .child(
                     div()
                         .text_xs()
                         .text_color(text_muted())
-                        .child("这些项目将被移入回收站。清空回收站后，磁盘空间才会真正释放。"),
+                        .child(i18n::tr(
+                            "这些项目将被移入回收站。清空回收站后，磁盘空间才会真正释放。",
+                            "These items will be moved to the Recycle Bin. Space is freed only after emptying the Recycle Bin.",
+                        )),
                 )
                 .child(
                     div()
@@ -112,17 +125,22 @@ pub fn render_confirm_delete(view: &AppView, cx: &mut Context<AppView>) -> AnyEl
                         .justify_end()
                         .gap_2()
                         .child(
-                            button_base("dialog-cancel", "取消", !deleting).when(!deleting, |el| {
-                                el.on_click(cx.listener(|view, _, _, cx| view.cancel_delete(cx)))
-                            }),
+                            button_base("dialog-cancel", i18n::tr("取消", "Cancel"), !deleting).when(
+                                !deleting,
+                                |el| {
+                                    el.on_click(
+                                        cx.listener(|view, _, _, cx| view.cancel_delete(cx)),
+                                    )
+                                },
+                            ),
                         )
                         .child(
                             danger_button(
                                 "dialog-confirm",
                                 if deleting {
-                                    "正在删除…"
+                                    i18n::tr("正在删除…", "Deleting…")
                                 } else {
-                                    "全部删除"
+                                    i18n::tr("全部删除", "Delete All")
                                 },
                                 !deleting,
                             )
@@ -193,7 +211,10 @@ pub fn render_confirm_mark_children(view: &AppView, cx: &mut Context<AppView>) -
             div()
                 .text_xs()
                 .text_color(text_muted())
-                .child(format!("… 还有 {} 项", count - 5)),
+                .child(i18n::tr_string(
+                    format!("… 还有 {} 项", count - 5),
+                    format!("… and {} more", count - 5),
+                )),
         );
     }
 
@@ -224,19 +245,29 @@ pub fn render_confirm_mark_children(view: &AppView, cx: &mut Context<AppView>) -
                         .text_lg()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(text_primary())
-                        .child("标记目录下的子项？"),
+                        .child(i18n::tr("标记目录下的子项？", "Mark all items in this folder?"))
                 )
-                .child(div().text_sm().text_color(text_secondary()).child(format!(
-                    "将标记「{}」下的 {count} 个未标记子项 · 共 {}",
-                    parent.name,
-                    format_bytes(total)
+                .child(div().text_sm().text_color(text_secondary()).child(i18n::tr_string(
+                    format!(
+                        "将标记「{}」下的 {count} 个未标记子项 · 共 {}",
+                        parent.name,
+                        format_bytes(total)
+                    ),
+                    format!(
+                        "Mark {count} unmarked items inside \"{}\" · {} total",
+                        parent.name,
+                        format_bytes(total)
+                    ),
                 )))
                 .child(preview)
                 .child(
                     div()
                         .text_xs()
                         .text_color(text_muted())
-                        .child("这些子项只会加入待删除列表，不会立即删除。"),
+                        .child(i18n::tr(
+                            "这些子项只会加入待删除列表，不会立即删除。",
+                            "These items are only added to the deletion list and are not deleted immediately.",
+                        )),
                 )
                 .child(
                     div()
@@ -245,12 +276,20 @@ pub fn render_confirm_mark_children(view: &AppView, cx: &mut Context<AppView>) -
                         .justify_end()
                         .gap_2()
                         .child(
-                            button_base("mark-children-cancel", "取消", true).on_click(
-                                cx.listener(|view, _, _, cx| view.cancel_mark_children(cx)),
-                            ),
+                            button_base(
+                                "mark-children-cancel",
+                                i18n::tr("取消", "Cancel"),
+                                true,
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| view.cancel_mark_children(cx))),
                         )
                         .child(
-                            danger_button("mark-children-confirm", "全部标记", true).on_click(
+                            danger_button(
+                                "mark-children-confirm",
+                                i18n::tr("全部标记", "Mark All"),
+                                true,
+                            )
+                            .on_click(
                                 cx.listener(|view, _, _, cx| view.execute_mark_children(cx)),
                             ),
                         ),
@@ -374,13 +413,16 @@ pub fn render_about(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                             div()
                                 .text_sm()
                                 .text_color(text_secondary())
-                                .child("ZDisk 磁盘空间分析"),
+                                .child(i18n::tr("ZDisk 磁盘空间分析", "ZDisk Disk Space Analyzer")),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(text_muted())
-                                .child(format!("版本 {}", env!("CARGO_PKG_VERSION"))),
+                                .child(i18n::tr_string(
+                                    format!("版本 {}", env!("CARGO_PKG_VERSION")),
+                                    format!("Version {}", env!("CARGO_PKG_VERSION")),
+                                )),
                         ),
                 )
                 .child(div().w_full().h(px(1.0)).bg(border()))
@@ -390,14 +432,20 @@ pub fn render_about(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child(info_row("简介", "磁盘空间分析工具"))
-                        .child(info_row("作者", "Yao Zhang"))
-                        .child(info_row("邮箱", "xzhangyao@126.com"))
-                        .child(info_row("许可证", "Apache License 2.0")),
+                        .child(info_row(
+                            i18n::tr("简介", "About"),
+                            i18n::tr("磁盘空间分析工具", "Disk space analysis tool"),
+                        ))
+                        .child(info_row(i18n::tr("作者", "Author"), "Yao Zhang"))
+                        .child(info_row(i18n::tr("邮箱", "Email"), "xzhangyao@126.com"))
+                        .child(info_row(
+                            i18n::tr("许可证", "License"),
+                            "Apache License 2.0",
+                        )),
                 )
                 .child(
                     div().w_full().flex().justify_end().child(
-                        button_base("about-close", "关闭", true)
+                        button_base("about-close", i18n::tr("关闭", "Close"), true)
                             .on_click(cx.listener(|view, _, _, cx| view.close_about(cx))),
                     ),
                 ),
@@ -444,11 +492,17 @@ pub fn render_context_menu(
     let marked_here = view.marked_nodes.contains(&node_id);
     let marked_parent = view.marked_parent(node_id);
     let (mark_label, can_mark) = if marked_here {
-        ("取消标记待删除", !view.deleting)
+        (i18n::tr("取消标记待删除", "Unmark deletion"), !view.deleting)
     } else if marked_parent.is_some() {
-        ("取消标记父目录", !view.deleting)
+        (
+            i18n::tr("取消标记父目录", "Unmark parent folder"),
+            !view.deleting,
+        )
     } else {
-        ("标记待删除", !view.deleting && !is_root)
+        (
+            i18n::tr("标记待删除", "Mark for deletion"),
+            !view.deleting && !is_root,
+        )
     };
     let can_reveal = !view.deleting;
     let can_rescan = is_dir && !view.deleting && !view.is_scanning();
@@ -463,25 +517,37 @@ pub fn render_context_menu(
             }),
         )
         .child(
-            context_item("ctx-reveal", "打开所在位置", text_primary(), can_reveal)
-                .when(can_reveal, |el| {
-                    el.on_click(cx.listener(move |view, _, _, cx| view.reveal_node(node_id, cx)))
-                }),
+            context_item(
+                "ctx-reveal",
+                i18n::tr("打开所在位置", "Show in Explorer"),
+                text_primary(),
+                can_reveal,
+            )
+            .when(can_reveal, |el| {
+                el.on_click(cx.listener(move |view, _, _, cx| view.reveal_node(node_id, cx)))
+            }),
         )
         .child(
-            context_item("ctx-copy", "复制路径", text_primary(), true).on_click(
-                cx.listener(move |view, _, _, cx| view.context_copy_node_path(node_id, cx)),
-            ),
+            context_item(
+                "ctx-copy",
+                i18n::tr("复制路径", "Copy Path"),
+                text_primary(),
+                true,
+            )
+            .on_click(cx.listener(move |view, _, _, cx| view.context_copy_node_path(node_id, cx))),
         )
         .child(
-            context_item("ctx-in-chart", "在图中查看", text_primary(), !view.deleting).when(
+            context_item(
+                "ctx-in-chart",
+                i18n::tr("在图中查看", "Show in Chart"),
+                text_primary(),
                 !view.deleting,
-                |el| {
-                    el.on_click(
-                        cx.listener(move |view, _, _, cx| view.show_node_in_chart(node_id, cx)),
-                    )
-                },
-            ),
+            )
+            .when(!view.deleting, |el| {
+                el.on_click(
+                    cx.listener(move |view, _, _, cx| view.show_node_in_chart(node_id, cx)),
+                )
+            }),
         );
     if is_dir {
         let all_children_marked = !node.children.is_empty()
@@ -495,11 +561,11 @@ pub fn render_context_menu(
             && !all_children_marked
             && !view.deleting;
         let mark_children_label = if marked_here || marked_parent.is_some() {
-            "已包含在待删除中"
+            i18n::tr("已包含在待删除中", "Already in deletion list")
         } else if all_children_marked {
-            "子项已全部标记"
+            i18n::tr("子项已全部标记", "All children marked")
         } else {
-            "标记全部子项"
+            i18n::tr("标记全部子项", "Mark All Children")
         };
         items =
             items
@@ -507,7 +573,7 @@ pub fn render_context_menu(
                 .child(
                     context_item(
                         "ctx-rescan",
-                        "以该目录为根重新分析",
+                        i18n::tr("以该目录为根重新分析", "Rescan from This Folder"),
                         text_primary(),
                         can_rescan,
                     )
@@ -580,6 +646,75 @@ pub fn render_context_menu(
                     cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
                 )
                 .child(items),
+        )
+        .into_any_element()
+}
+
+pub fn render_language_menu(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+    let options = [
+        (LanguagePref::ZhHans, "简体中文"),
+        (LanguagePref::En, "English"),
+        (LanguagePref::System, i18n::tr("跟随系统", "Follow System")),
+    ];
+    let mut menu = div().flex().flex_col().gap_1();
+    for (index, (pref, label)) in options.into_iter().enumerate() {
+        let selected = view.language_pref == pref;
+        let text = if selected {
+            format!("✓ {label}")
+        } else {
+            format!("   {label}")
+        };
+        menu = menu.child(
+            div()
+                .id(("language-option", index))
+                .flex()
+                .items_center()
+                .h(px(30.0))
+                .px_3()
+                .rounded_md()
+                .text_sm()
+                .text_color(if selected {
+                    accent()
+                } else {
+                    text_primary()
+                })
+                .cursor_pointer()
+                .hover(|s| s.bg(bg_hover()))
+                .on_click(
+                    cx.listener(move |view, _, _, cx| view.set_language_pref(pref, cx)),
+                )
+                .child(text),
+        );
+    }
+
+    div()
+        .id("language-menu-overlay")
+        .absolute()
+        .left(px(0.0))
+        .top(px(0.0))
+        .w_full()
+        .h_full()
+        .occlude()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|view, _, _, cx| view.set_language_menu_open(false, cx)),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(TITLEBAR_H + TOOLBAR_H - 4.0))
+                .right(px(12.0))
+                .w(px(180.0))
+                .p_1()
+                .rounded_md()
+                .bg(bg_panel())
+                .border_1()
+                .border_color(border())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+                )
+                .child(menu),
         )
         .into_any_element()
 }

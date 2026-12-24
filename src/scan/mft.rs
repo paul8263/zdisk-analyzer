@@ -19,15 +19,18 @@ const CURRENT_PATH_INTERVAL: u64 = 64;
 /// Returns `Ok(())` when the MFT fast path can be used for `path`.
 pub fn can_use_mft(path: &Path) -> Result<(), String> {
     if !platform::is_admin() {
-        return Err("需要管理员权限".to_string());
+        return Err(crate::i18n::tr("需要管理员权限", "Administrator privileges required").to_string());
     }
     if drive_letter_of_root(path).is_none() {
-        return Err("仅支持磁盘根目录".to_string());
+        return Err(crate::i18n::tr("仅支持磁盘根目录", "Only drive roots are supported").to_string());
     }
     match filesystem_of(path) {
         Some(fs) if fs.eq_ignore_ascii_case("NTFS") => Ok(()),
-        Some(fs) => Err(format!("仅支持 NTFS（当前为 {fs}）")),
-        None => Err("无法识别文件系统".to_string()),
+        Some(fs) => Err(crate::i18n::tr_string(
+            format!("仅支持 NTFS（当前为 {fs}）"),
+            format!("Only NTFS is supported (current: {fs})"),
+        )),
+        None => Err(crate::i18n::tr("无法识别文件系统", "Unrecognized file system").to_string()),
     }
 }
 
@@ -39,7 +42,7 @@ pub fn scan(root: &Path, ctx: &ScanContext) -> ScanOutcome {
     #[cfg(not(windows))]
     {
         let _ = (root, ctx);
-        ScanOutcome::Failed("MFT 扫描仅支持 Windows".to_string())
+        ScanOutcome::Failed(crate::i18n::tr("MFT 扫描仅支持 Windows", "MFT scan is only supported on Windows").to_string())
     }
 }
 
@@ -188,16 +191,28 @@ fn scan_win(root: &Path, ctx: &ScanContext) -> ScanOutcome {
     use ntfs_reader::{FIRST_NORMAL_RECORD, MftScan, ROOT_RECORD, Volume};
 
     let Some(letter) = drive_letter_of_root(root) else {
-        return ScanOutcome::Failed("仅支持磁盘根目录".to_string());
+        return ScanOutcome::Failed(
+            crate::i18n::tr("仅支持磁盘根目录", "Only drive roots are supported").to_string(),
+        );
     };
     let device = format!(r"\\.\{letter}:");
     let volume = match Volume::new(device.as_str()) {
         Ok(volume) => volume,
-        Err(e) => return ScanOutcome::Failed(format!("无法打开卷 {device}：{e}")),
+        Err(e) => {
+            return ScanOutcome::Failed(crate::i18n::tr_string(
+                format!("无法打开卷 {device}：{e}"),
+                format!("Unable to open volume {device}: {e}"),
+            ));
+        }
     };
     let mut scan = match MftScan::with_chunk_records(volume, CHUNK_RECORDS) {
         Ok(scan) => scan,
-        Err(e) => return ScanOutcome::Failed(format!("无法读取 MFT：{e}")),
+        Err(e) => {
+            return ScanOutcome::Failed(crate::i18n::tr_string(
+                format!("无法读取 MFT：{e}"),
+                format!("Unable to read MFT: {e}"),
+            ));
+        }
     };
 
     let record_count = scan.record_count();
@@ -222,7 +237,12 @@ fn scan_win(root: &Path, ctx: &ScanContext) -> ScanOutcome {
         let chunk = match scan.next_chunk() {
             Ok(Some(chunk)) => chunk,
             Ok(None) => break,
-            Err(e) => return ScanOutcome::Failed(format!("读取 MFT 失败：{e}")),
+            Err(e) => {
+                return ScanOutcome::Failed(crate::i18n::tr_string(
+                    format!("读取 MFT 失败：{e}"),
+                    format!("Failed to read MFT: {e}"),
+                ));
+            }
         };
 
         if first_chunk {

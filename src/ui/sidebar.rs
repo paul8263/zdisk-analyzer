@@ -2,6 +2,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, IntoElement, div, px, relative, svg};
 
 use crate::app::AppView;
+use crate::i18n;
 use crate::ui::icons;
 use crate::ui::{
     SIDEBAR_COLLAPSED_W, SIDEBAR_W, accent, bg_hover, bg_panel, bg_panel_alt, border, button_base,
@@ -32,7 +33,7 @@ fn render_expanded(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(text_muted())
-                .child("磁盘"),
+                .child(i18n::tr("磁盘", "Drives")),
         )
         .child(
             div().flex().flex_row().items_center().gap_3().child(
@@ -43,7 +44,7 @@ fn render_expanded(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                     .cursor_pointer()
                     .hover(|s| s.text_color(text_primary()))
                     .on_click(cx.listener(|view, _, _, cx| view.refresh_drives(cx)))
-                    .child("刷新"),
+                    .child(i18n::tr("刷新", "Refresh")),
             ),
         );
 
@@ -77,7 +78,7 @@ fn render_expanded(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .py_2()
                 .text_xs()
                 .text_color(text_muted())
-                .child("未检测到可用磁盘"),
+                .child(i18n::tr("未检测到可用磁盘", "No drives detected")),
         );
     }
     for drive in &view.drives {
@@ -118,7 +119,10 @@ fn render_expanded(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                     )
                     .child(div().text_xs().text_color(text_muted()).flex_none().child(
                         if drive.removable {
-                            format!("{} · 可移动", drive.fs)
+                            i18n::tr_string(
+                                format!("{} · 可移动", drive.fs),
+                                format!("{} · Removable", drive.fs),
+                            )
                         } else {
                             drive.fs.clone()
                         },
@@ -145,10 +149,17 @@ fn render_expanded(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                     .text_color(text_secondary())
                     .whitespace_nowrap()
                     .truncate()
-                    .child(format!(
-                        "已用 {} / 共 {}",
-                        format_bytes(used),
-                        format_bytes(drive.total)
+                    .child(i18n::tr_string(
+                        format!(
+                            "已用 {} / 共 {}",
+                            format_bytes(used),
+                            format_bytes(drive.total)
+                        ),
+                        format!(
+                            "Used {} / {} total",
+                            format_bytes(used),
+                            format_bytes(drive.total)
+                        ),
                     )),
             );
         list = list.child(item);
@@ -200,16 +211,19 @@ fn render_expanded(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                                 .min_w_0()
                                 .text_xs()
                                 .text_color(text_secondary())
-                                .child("当前未以管理员身份运行，NTFS 快速扫描（MFT）不可用。"),
+                                .child(i18n::tr(
+                                    "当前未以管理员身份运行，NTFS 快速扫描（MFT）不可用。",
+                                    "Not running as administrator; NTFS fast scan (MFT) is unavailable.",
+                                )),
                         ),
                 )
                 .child(
                     button_base(
                         "relaunch-admin",
                         if view.relaunching {
-                            "正在提权…"
+                            i18n::tr("正在提权…", "Elevating…")
                         } else {
-                            "以管理员身份重启"
+                            i18n::tr("以管理员身份重启", "Restart as Administrator")
                         },
                         !view.relaunching,
                     )
@@ -228,7 +242,10 @@ fn render_expanded(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .pb_4()
                 .text_xs()
                 .text_color(text_muted())
-                .child("提示：可将文件夹直接拖入窗口开始分析"),
+                .child(i18n::tr(
+                    "提示：可将文件夹直接拖入窗口开始分析",
+                    "Tip: drag a folder into the window to analyze it",
+                )),
         )
         .into_any_element()
 }

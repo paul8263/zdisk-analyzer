@@ -13,7 +13,10 @@ use crate::util::win_path::to_long_path;
 /// Reparse points (symlinks/junctions) are never descended into.
 pub fn scan(root: &Path, ctx: &ScanContext) -> ScanOutcome {
     if !root.is_dir() {
-        return ScanOutcome::Failed(format!("{} 不是文件夹", root.display()));
+        return ScanOutcome::Failed(crate::i18n::tr_string(
+            format!("{} 不是文件夹", root.display()),
+            format!("{} is not a folder", root.display()),
+        ));
     }
     let root_name = root_display_name(root);
     let root_metadata = fs::metadata(to_long_path(root))

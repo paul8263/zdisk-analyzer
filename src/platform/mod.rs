@@ -60,7 +60,12 @@ pub fn relaunch_as_admin(initial_path: Option<&Path>) -> Result<(), String> {
                 ..Default::default()
             };
             unsafe { ShellExecuteExW(&mut info) }
-                .map_err(|e| format!("无法以管理员身份重新启动：{e}"))?;
+                .map_err(|e| {
+                    crate::i18n::tr_string(
+                        format!("无法以管理员身份重新启动：{e}"),
+                        format!("Failed to restart as administrator: {e}"),
+                    )
+                })?;
             if !info.hProcess.is_invalid() {
                 unsafe {
                     // Give the elevated instance time to initialize its window
@@ -79,7 +84,7 @@ pub fn relaunch_as_admin(initial_path: Option<&Path>) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         let _ = initial_path;
-        Err("仅支持 Windows".to_string())
+        Err(crate::i18n::tr("仅支持 Windows", "Only supported on Windows").to_string())
     }
 }
 
@@ -133,7 +138,7 @@ pub fn delete_to_recycle_bin(path: &Path) -> Result<(), String> {
                     .map_err(|e| e.to_string())?
                     .as_bool()
                 {
-                    return Err("操作已中止".to_string());
+                    return Err(crate::i18n::tr("操作已中止", "Operation aborted").to_string());
                 }
                 Ok(())
             })();
@@ -146,6 +151,6 @@ pub fn delete_to_recycle_bin(path: &Path) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         let _ = path;
-        Err("仅支持 Windows".to_string())
+        Err(crate::i18n::tr("仅支持 Windows", "Only supported on Windows").to_string())
     }
 }

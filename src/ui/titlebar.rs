@@ -7,6 +7,7 @@ use gpui::{
 };
 
 use crate::app::AppView;
+use crate::i18n;
 use crate::ui::icons;
 use crate::ui::{TITLEBAR_H, bg_hover, bg_panel, text_muted, text_primary, text_secondary};
 
@@ -81,7 +82,7 @@ pub fn render_titlebar(maximized: bool, cx: &mut Context<AppView>) -> AnyElement
                         .text_xs()
                         .text_color(text_muted())
                         .whitespace_nowrap()
-                        .child("磁盘空间分析"),
+                        .child(i18n::tr("磁盘空间分析", "Disk Space Analyzer")),
                 ),
         )
         .child(

@@ -28,10 +28,12 @@ pub enum DuplicatePhase {
 impl DuplicatePhase {
     pub fn label(self) -> &'static str {
         match self {
-            DuplicatePhase::Collecting => "收集候选文件",
-            DuplicatePhase::QuickHashing => "快速指纹预筛选",
-            DuplicatePhase::FullHashing => "完整内容哈希",
-            DuplicatePhase::Finishing => "整理重复组",
+            DuplicatePhase::Collecting => crate::i18n::tr("收集候选文件", "Collecting candidate files"),
+            DuplicatePhase::QuickHashing => {
+                crate::i18n::tr("快速指纹预筛选", "Quick fingerprint prefilter")
+            }
+            DuplicatePhase::FullHashing => crate::i18n::tr("完整内容哈希", "Full content hashing"),
+            DuplicatePhase::Finishing => crate::i18n::tr("整理重复组", "Building duplicate groups"),
         }
     }
 

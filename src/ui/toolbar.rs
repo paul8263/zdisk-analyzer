@@ -2,6 +2,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, Div, IntoElement, Stateful, div, px, svg};
 
 use crate::app::AppView;
+use crate::i18n::{self, Lang};
 use crate::scan::ScanMode;
 use crate::ui::icons;
 use crate::ui::{
@@ -92,7 +93,10 @@ pub fn render_toolbar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .text_color(text_muted())
                 .whitespace_nowrap()
                 .truncate()
-                .child("选择一个磁盘或文件夹开始分析"),
+                .child(i18n::tr(
+                    "选择一个磁盘或文件夹开始分析",
+                    "Select a drive or folder to analyze",
+                )),
         );
     }
 
@@ -118,14 +122,19 @@ pub fn render_toolbar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let mft_active = view.scan_mode != ScanMode::Standard;
     let can_rescan = view.last_scan_path.is_some() && !scanning;
     let scan_action = if scanning {
-        danger_button("scan-action", "停止", true)
+        danger_button("scan-action", i18n::tr("停止", "Stop"), true)
             .on_click(cx.listener(|view, _, _, cx| view.cancel_scan(cx)))
     } else {
-        button_base("scan-action", "重新扫描", can_rescan).when(can_rescan, |el| {
-            el.on_click(cx.listener(|view, _, _, cx| view.rescan(cx)))
-        })
+        button_base("scan-action", i18n::tr("重新扫描", "Rescan"), can_rescan).when(
+            can_rescan,
+            |el| el.on_click(cx.listener(|view, _, _, cx| view.rescan(cx))),
+        )
     };
 
+    let lang_label = match view.lang {
+        Lang::ZhHans => "中文",
+        Lang::En => "EN",
+    };
     let right = div()
         .flex()
         .flex_row()
@@ -133,7 +142,7 @@ pub fn render_toolbar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .gap_2()
         .flex_none()
         .child(
-            button_base("pick-folder", "选择文件夹", true)
+            button_base("pick-folder", i18n::tr("选择文件夹", "Select Folder"), true)
                 .on_click(cx.listener(|view, _, _, cx| view.pick_folder(cx))),
         )
         .child(scan_action)
@@ -141,7 +150,7 @@ pub fn render_toolbar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .child(
             toggle_button(
                 "view-sunburst",
-                "圆环图",
+                i18n::tr("圆环图", "Sunburst"),
                 view.view_mode == ViewMode::Sunburst,
             )
             .on_click(cx.listener(|view, _, _, cx| view.set_view_mode(ViewMode::Sunburst, cx))),
@@ -149,7 +158,7 @@ pub fn render_toolbar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .child(
             toggle_button(
                 "view-treemap",
-                "方块图",
+                i18n::tr("方块图", "Treemap"),
                 view.view_mode == ViewMode::Treemap,
             )
             .on_click(cx.listener(|view, _, _, cx| view.set_view_mode(ViewMode::Treemap, cx))),
@@ -157,7 +166,7 @@ pub fn render_toolbar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .child(
             toggle_button(
                 "view-large-files",
-                "大文件",
+                i18n::tr("大文件", "Large Files"),
                 view.view_mode == ViewMode::LargeFiles,
             )
             .on_click(cx.listener(|view, _, _, cx| view.set_view_mode(ViewMode::LargeFiles, cx))),
@@ -165,7 +174,7 @@ pub fn render_toolbar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .child(
             toggle_button(
                 "view-duplicates",
-                "重复文件",
+                i18n::tr("重复文件", "Duplicates"),
                 view.view_mode == ViewMode::Duplicates,
             )
             .on_click(cx.listener(|view, _, _, cx| view.set_view_mode(ViewMode::Duplicates, cx))),
@@ -175,13 +184,22 @@ pub fn render_toolbar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
             toggle_button(
                 "mode-mft",
                 if mft_active {
-                    "快速扫描: 开"
+                    i18n::tr("快速扫描: 开", "Fast Scan: On")
                 } else {
-                    "快速扫描: 关"
+                    i18n::tr("快速扫描: 关", "Fast Scan: Off")
                 },
                 mft_active,
             )
             .on_click(cx.listener(|view, _, _, cx| view.toggle_mft_mode(cx))),
+        )
+        .child(div().w(px(1.0)).h(px(22.0)).bg(border()).flex_none())
+        .child(
+            button_base("language-menu", format!("{lang_label} ▾"), true).on_click(cx.listener(
+                |view, _, _, cx| {
+                    let open = !view.language_menu_open;
+                    view.set_language_menu_open(open, cx);
+                },
+            )),
         );
 
     div()

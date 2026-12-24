@@ -12,6 +12,7 @@ use gpui::{
 };
 
 use crate::app::{AppView, ScanState};
+use crate::i18n;
 use crate::scan::ScanMode;
 use crate::scan::tree::NodeId;
 use crate::ui::icons;
@@ -910,7 +911,7 @@ fn render_level_slider(view: &AppView, cx: &mut Context<AppView>) -> AnyElement 
             div()
                 .text_xs()
                 .text_color(text_secondary())
-                .child("显示层级"),
+                .child(i18n::tr("显示层级", "Levels")),
         )
         .child(
             div()
@@ -926,16 +927,19 @@ fn render_level_slider(view: &AppView, cx: &mut Context<AppView>) -> AnyElement 
                 .text_xs()
                 .text_color(text_primary())
                 .w(px(28.0))
-                .child(format!("{levels} 层")),
+                .child(i18n::tr_string(
+                    format!("{levels} 层"),
+                    format!("{levels}"),
+                )),
         )
         .into_any_element()
 }
 
 fn scan_mode_label(mode: ScanMode) -> &'static str {
     match mode {
-        ScanMode::MftFast => "MFT 快速扫描",
-        ScanMode::Standard => "标准扫描",
-        ScanMode::Auto => "自动",
+        ScanMode::MftFast => i18n::tr("MFT 快速扫描", "MFT fast scan"),
+        ScanMode::Standard => i18n::tr("标准扫描", "Standard scan"),
+        ScanMode::Auto => i18n::tr("自动", "Auto"),
     }
 }
 
@@ -955,8 +959,12 @@ fn render_empty_state(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
 
     if let Some(tree) = &view.tree {
         icon = icons::FOLDER;
-        title = "此目录为空".into();
-        subtitle = "这里没有可显示的文件或文件夹，可以重新扫描或选择其他文件夹。".into();
+        title = i18n::tr("此目录为空", "This folder is empty").into();
+        subtitle = i18n::tr(
+            "这里没有可显示的文件或文件夹，可以重新扫描或选择其他文件夹。",
+            "There are no files or folders to show here. Rescan or choose another folder.",
+        )
+        .into();
         path_line = Some(tree.root_path.display().to_string());
         show_rescan = true;
         show_pick = true;
@@ -972,13 +980,21 @@ fn render_empty_state(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 ..
             } => {
                 icon_color = accent();
-                title = "正在扫描…".into();
+                title = i18n::tr("正在扫描…", "Scanning…").into();
                 subtitle = format!("{} · {}", scan_mode_label(*mode), root.display());
-                detail = Some(format!(
-                    "文件 {} · 文件夹 {} · 已扫描 {}",
-                    format_count(*files),
-                    format_count(*dirs),
-                    format_bytes(*bytes)
+                detail = Some(i18n::tr_string(
+                    format!(
+                        "文件 {} · 文件夹 {} · 已扫描 {}",
+                        format_count(*files),
+                        format_count(*dirs),
+                        format_bytes(*bytes)
+                    ),
+                    format!(
+                        "{} files · {} folders · {} scanned",
+                        format_count(*files),
+                        format_count(*dirs),
+                        format_bytes(*bytes)
+                    ),
                 ));
                 if !current.is_empty() {
                     path_line = Some(current.clone());
@@ -988,21 +1004,33 @@ fn render_empty_state(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
             ScanState::Failed(message) => {
                 icon = icons::CIRCLE_ALERT;
                 icon_color = danger();
-                title = "扫描失败".into();
-                subtitle = "无法完成此位置的扫描，可以重试或选择其他文件夹。".into();
+                title = i18n::tr("扫描失败", "Scan failed").into();
+                subtitle = i18n::tr(
+                    "无法完成此位置的扫描，可以重试或选择其他文件夹。",
+                    "The scan could not be completed. Retry or choose another folder.",
+                )
+                .into();
                 detail = Some(message.clone());
                 show_rescan = view.last_scan_path.is_some();
                 show_pick = true;
             }
             ScanState::Cancelled => {
-                title = "已取消扫描".into();
-                subtitle = "扫描已停止，可以重新扫描或选择其他文件夹。".into();
+                title = i18n::tr("已取消扫描", "Scan cancelled").into();
+                subtitle = i18n::tr(
+                    "扫描已停止，可以重新扫描或选择其他文件夹。",
+                    "The scan was stopped. Rescan or choose another folder.",
+                )
+                .into();
                 show_rescan = view.last_scan_path.is_some();
                 show_pick = true;
             }
             ScanState::Idle | ScanState::Finished { .. } => {
-                title = "开始分析磁盘空间".into();
-                subtitle = "选择一个磁盘或文件夹，也可以把文件夹直接拖到窗口中。".into();
+                title = i18n::tr("开始分析磁盘空间", "Analyze Disk Space").into();
+                subtitle = i18n::tr(
+                    "选择一个磁盘或文件夹，也可以把文件夹直接拖到窗口中。",
+                    "Choose a drive or folder, or drag a folder into the window.",
+                )
+                .into();
                 show_pick = true;
                 show_drives = true;
             }
@@ -1018,19 +1046,19 @@ fn render_empty_state(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .flex_wrap();
     if show_pick {
         actions = actions.child(
-            toggle_button("empty-pick-folder", "选择文件夹", true)
+            toggle_button("empty-pick-folder", i18n::tr("选择文件夹", "Select Folder"), true)
                 .on_click(cx.listener(|view, _, _, cx| view.pick_folder(cx))),
         );
     }
     if show_rescan {
         actions = actions.child(
-            button_base("empty-rescan", "重新扫描", true)
+            button_base("empty-rescan", i18n::tr("重新扫描", "Rescan"), true)
                 .on_click(cx.listener(|view, _, _, cx| view.rescan(cx))),
         );
     }
     if show_cancel {
         actions = actions.child(
-            danger_button("empty-cancel", "取消扫描", true)
+            danger_button("empty-cancel", i18n::tr("取消扫描", "Cancel Scan"), true)
                 .on_click(cx.listener(|view, _, _, cx| view.cancel_scan(cx))),
         );
     }
@@ -1048,7 +1076,10 @@ fn render_empty_state(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
             row = row.child(
                 button_base(
                     ("empty-drive", drive.letter as usize),
-                    format!("扫描 {}", drive.mount()),
+                    i18n::tr_string(
+                        format!("扫描 {}", drive.mount()),
+                        format!("Scan {}", drive.mount()),
+                    ),
                     true,
                 )
                 .on_click(cx.listener(move |view, _, _, cx| view.start_scan(root.clone(), cx))),
@@ -1135,7 +1166,7 @@ fn render_empty_state(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                     div()
                         .text_xs()
                         .text_color(text_muted())
-                        .child("或直接扫描磁盘"),
+                        .child(i18n::tr("或直接扫描磁盘", "Or scan a drive directly")),
                 )
                 .child(drive_row),
         );
@@ -1145,7 +1176,10 @@ fn render_empty_state(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
             div()
                 .text_xs()
                 .text_color(text_muted())
-                .child("支持圆环图 / 方块图切换 · 点击目录可下钻查看"),
+                .child(i18n::tr(
+                    "支持圆环图 / 方块图切换 · 点击目录可下钻查看",
+                    "Switch between sunburst and treemap · click a folder to drill down",
+                )),
         );
     }
 
@@ -1586,7 +1620,7 @@ pub fn render_chart(
                             .text_size(px(hint_size))
                             .line_height(px(hint_size * 1.35))
                             .text_color(text_muted())
-                            .child("点击中心返回上级"),
+                            .child(i18n::tr("点击中心返回上级", "Click center to go up")),
                     )
                 }),
         );
@@ -1622,9 +1656,14 @@ pub fn render_chart(
                                 .flex_none()
                                 .text_color(danger()),
                         )
-                        .child(div().text_xs().text_color(text_primary()).child(format!(
-                            "当前目录位于待删除目录「{name}」内，将删除整个目录"
-                        )))
+                        .child(div().text_xs().text_color(text_primary()).child(
+                            i18n::tr_string(
+                                format!("当前目录位于待删除目录「{name}」内，将删除整个目录"),
+                                format!(
+                                    "This folder is inside the marked folder \"{name}\"; deleting it removes the whole folder"
+                                ),
+                            ),
+                        ))
                         .child(
                             div()
                                 .id("banner-unmark")
@@ -1635,7 +1674,7 @@ pub fn render_chart(
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.unmark_node(marked_id, cx)
                                 }))
-                                .child("取消标记"),
+                                .child(i18n::tr("取消标记", "Unmark")),
                         ),
                 ),
         );

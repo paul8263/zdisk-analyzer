@@ -7,6 +7,7 @@ use gpui::{
 use crate::analysis::duplicates::{DuplicateFile, DuplicateGroup};
 use crate::analysis::large_files::{LargeFileEntry, LargeSort};
 use crate::app::{AppView, DuplicateState};
+use crate::i18n;
 use crate::ui::{
     accent, bg_chart, bg_hover, bg_panel, bg_panel_alt, border, button_base, danger, danger_button,
     text_muted, text_primary, text_secondary, toggle_button,
@@ -61,7 +62,7 @@ fn search_box(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     } else if focused {
         "|".to_string()
     } else {
-        "搜索文件名或路径".to_string()
+        i18n::tr("搜索文件名或路径", "Search name or path").to_string()
     };
     let color = if has_query || focused {
         text_primary()
@@ -102,7 +103,7 @@ fn search_box(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         )
         .when(has_query, |el| {
             el.child(
-                action_link("analysis-search-clear", "清除", text_secondary())
+                action_link("analysis-search-clear", i18n::tr("清除", "Clear"), text_secondary())
                     .on_click(cx.listener(|view, _, _, cx| view.clear_analysis_query(cx))),
             )
         })
@@ -182,7 +183,10 @@ pub fn render_large_files(
     _height: f32,
 ) -> AnyElement {
     let Some(tree) = view.tree.as_ref() else {
-        return placeholder("选择一个磁盘或文件夹开始分析");
+        return placeholder(i18n::tr(
+            "选择一个磁盘或文件夹开始分析",
+            "Select a drive or folder to analyze",
+        ));
     };
     let scope = if view.large_files_scope_whole {
         tree.root
@@ -218,13 +222,20 @@ pub fn render_large_files(
                     .then_with(|| a.path.cmp(&b.path))
             }),
         }
-        format!(
-            "共 {} 个符合条件的文件 · 当前显示 {} 个",
-            format_count(result.total_files),
-            format_count(files.len() as u64)
+        i18n::tr_string(
+            format!(
+                "共 {} 个符合条件的文件 · 当前显示 {} 个",
+                format_count(result.total_files),
+                format_count(files.len() as u64)
+            ),
+            format!(
+                "{} matching files · showing {}",
+                format_count(result.total_files),
+                format_count(files.len() as u64)
+            ),
         )
     } else {
-        "正在统计大文件…".to_string()
+        i18n::tr("正在统计大文件…", "Scanning for large files…").to_string()
     };
 
     let scope_chips = div()
@@ -232,18 +243,22 @@ pub fn render_large_files(
         .flex_row()
         .items_center()
         .gap_1()
-        .child(div().text_xs().text_color(text_muted()).child("范围"))
+        .child(div().text_xs().text_color(text_muted()).child(i18n::tr("范围", "Scope")))
         .child(
             toggle_button(
                 "large-scope-current",
-                "当前目录",
+                i18n::tr("当前目录", "Current Folder"),
                 !view.large_files_scope_whole,
             )
             .on_click(cx.listener(|view, _, _, cx| view.set_large_files_scope_whole(false, cx))),
         )
         .child(
-            toggle_button("large-scope-all", "整个扫描", view.large_files_scope_whole)
-                .on_click(cx.listener(|view, _, _, cx| view.set_large_files_scope_whole(true, cx))),
+            toggle_button(
+                "large-scope-all",
+                i18n::tr("整个扫描", "Whole Scan"),
+                view.large_files_scope_whole,
+            )
+            .on_click(cx.listener(|view, _, _, cx| view.set_large_files_scope_whole(true, cx))),
         );
 
     let min_chips = div()
@@ -251,8 +266,13 @@ pub fn render_large_files(
         .flex_row()
         .items_center()
         .gap_1()
-        .child(div().text_xs().text_color(text_muted()).child("最小大小"))
+        .child(div().text_xs().text_color(text_muted()).child(i18n::tr("最小大小", "Min Size")))
         .children(MIN_SIZES_LARGE.iter().map(|&(size, label)| {
+            let label = if size == 0 {
+                i18n::tr("全部", "All")
+            } else {
+                label
+            };
             toggle_button(
                 ("large-min", size as usize),
                 label,
@@ -266,12 +286,12 @@ pub fn render_large_files(
         .flex_row()
         .items_center()
         .gap_1()
-        .child(div().text_xs().text_color(text_muted()).child("排序"))
+        .child(div().text_xs().text_color(text_muted()).child(i18n::tr("排序", "Sort")))
         .children(
             [
-                (LargeSort::Size, "按大小"),
-                (LargeSort::Modified, "按时间"),
-                (LargeSort::Name, "按名称"),
+                (LargeSort::Size, i18n::tr("按大小", "By Size")),
+                (LargeSort::Modified, i18n::tr("按时间", "By Time")),
+                (LargeSort::Name, i18n::tr("按名称", "By Name")),
             ]
             .into_iter()
             .enumerate()
@@ -293,12 +313,21 @@ pub fn render_large_files(
         .child(sort_chips)
         .into_any_element();
 
-    let header = view_header("大文件", summary, search_box(view, cx), controls, None);
+    let header = view_header(
+        i18n::tr("大文件", "Large Files"),
+        summary,
+        search_box(view, cx),
+        controls,
+        None,
+    );
 
     let body = if result.is_none() {
-        placeholder("正在统计大文件…")
+        placeholder(i18n::tr("正在统计大文件…", "Scanning for large files…"))
     } else if files.is_empty() {
-        placeholder("没有符合条件的大文件")
+        placeholder(i18n::tr(
+            "没有符合条件的大文件",
+            "No matching large files",
+        ))
     } else {
         let mut list = div()
             .id("large-files-list")
@@ -382,7 +411,7 @@ pub fn render_large_files(
                                                     .text_xs()
                                                     .text_color(danger())
                                                     .flex_none()
-                                                    .child("已标记"),
+                                                    .child(i18n::tr("已标记", "Marked")),
                                             )
                                         }),
                                 )
@@ -417,7 +446,12 @@ pub fn render_large_files(
                         ),
                 )
                 .child(
-                    action_link(("large-chart-btn", node_id), "图中查看", accent()).on_click(
+                    action_link(
+                        ("large-chart-btn", node_id),
+                        i18n::tr("图中查看", "Show in Chart"),
+                        accent(),
+                    )
+                    .on_click(
                         cx.listener(move |view, _, _, cx| view.show_node_in_chart(node_id, cx)),
                     ),
                 );
@@ -453,7 +487,11 @@ fn duplicate_file_row(
         .modified
         .map(format_time)
         .unwrap_or_else(|| "—".to_string());
-    let mark_label = if marked { "取消标记" } else { "标记" };
+    let mark_label = if marked {
+        i18n::tr("取消标记", "Unmark")
+    } else {
+        i18n::tr("标记", "Mark")
+    };
     let mark_color = if marked { text_secondary() } else { danger() };
     let path = file.path.display().to_string();
     div()
@@ -519,7 +557,7 @@ fn duplicate_file_row(
                                             .text_xs()
                                             .text_color(danger())
                                             .flex_none()
-                                            .child("已标记"),
+                                            .child(i18n::tr("已标记", "Marked")),
                                     )
                                 }),
                         )
@@ -554,12 +592,20 @@ fn duplicate_file_row(
                 ),
         )
         .child(
-            action_link(("dup-in-chart", node_id), "图中查看", accent())
-                .on_click(cx.listener(move |view, _, _, cx| view.show_node_in_chart(node_id, cx))),
+            action_link(
+                ("dup-in-chart", node_id),
+                i18n::tr("图中查看", "Show in Chart"),
+                accent(),
+            )
+            .on_click(cx.listener(move |view, _, _, cx| view.show_node_in_chart(node_id, cx))),
         )
         .child(
-            action_link(("dup-reveal", node_id), "打开位置", text_secondary())
-                .on_click(cx.listener(move |view, _, _, cx| view.reveal_node(node_id, cx))),
+            action_link(
+                ("dup-reveal", node_id),
+                i18n::tr("打开位置", "Show in Explorer"),
+                text_secondary(),
+            )
+            .on_click(cx.listener(move |view, _, _, cx| view.reveal_node(node_id, cx))),
         )
         .child(
             action_link(("dup-mark", node_id), mark_label, mark_color)
@@ -608,17 +654,27 @@ fn duplicate_group_card(
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(text_primary())
-                        .child(format!(
-                            "{} × {} 份",
-                            format_bytes(group.size),
-                            group.files.len()
+                        .child(i18n::tr_string(
+                            format!(
+                                "{} × {} 份",
+                                format_bytes(group.size),
+                                group.files.len()
+                            ),
+                            format!(
+                                "{} × {} copies",
+                                format_bytes(group.size),
+                                group.files.len()
+                            ),
                         )),
                 )
                 .child(
                     div()
                         .text_xs()
                         .text_color(danger())
-                        .child(format!("可释放 {}", format_bytes(group.reclaimable))),
+                        .child(i18n::tr_string(
+                            format!("可释放 {}", format_bytes(group.reclaimable)),
+                            format!("{} reclaimable", format_bytes(group.reclaimable)),
+                        )),
                 ),
         );
 
@@ -642,7 +698,10 @@ fn duplicate_group_card(
                 .child(
                     action_link(
                         ("dup-keep-earliest", group_index),
-                        "保留最早修改的一份",
+                        i18n::tr(
+                            "保留最早修改的一份",
+                            "Keep the Oldest Modified Copy",
+                        ),
                         accent(),
                     )
                     .on_click(cx.listener(move |view, _, _, cx| {
@@ -652,7 +711,7 @@ fn duplicate_group_card(
                 .child(
                     action_link(
                         ("dup-keep-shortest", group_index),
-                        "保留路径最短的一份",
+                        i18n::tr("保留路径最短的一份", "Keep the Shortest Path Copy"),
                         accent(),
                     )
                     .on_click(cx.listener(move |view, _, _, cx| {
@@ -675,7 +734,10 @@ pub fn render_duplicates(
     _height: f32,
 ) -> AnyElement {
     let Some(tree) = view.tree.as_ref() else {
-        return placeholder("选择一个磁盘或文件夹开始分析");
+        return placeholder(i18n::tr(
+            "选择一个磁盘或文件夹开始分析",
+            "Select a drive or folder to analyze",
+        ));
     };
     let scope = if view.duplicate_scope_whole {
         tree.root
@@ -687,7 +749,10 @@ pub fn render_duplicates(
     let running = matches!(view.duplicate_state, DuplicateState::Running { .. });
 
     let summary = match &view.duplicate_state {
-        DuplicateState::Running { phase, .. } => format!("正在检测：{}", phase.label()),
+        DuplicateState::Running { phase, .. } => i18n::tr_string(
+            format!("正在检测：{}", phase.label()),
+            format!("Scanning: {}", phase.label()),
+        ),
         DuplicateState::Ready {
             revision,
             scope: ready_scope,
@@ -698,28 +763,47 @@ pub fn render_duplicates(
             ..
         } if *revision == view.tree_revision && *ready_scope == scope && *ready_min == min_size => {
             let reclaimable: u64 = groups.iter().map(|group| group.reclaimable).sum();
-            format!(
-                "{} 组重复 · 可释放 {} · 跳过 {} 个文件 · 用时 {:.2}s",
-                format_count(groups.len() as u64),
-                format_bytes(reclaimable),
-                format_count(*skipped),
-                elapsed.as_secs_f64()
+            i18n::tr_string(
+                format!(
+                    "{} 组重复 · 可释放 {} · 跳过 {} 个文件 · 用时 {:.2}s",
+                    format_count(groups.len() as u64),
+                    format_bytes(reclaimable),
+                    format_count(*skipped),
+                    elapsed.as_secs_f64()
+                ),
+                format!(
+                    "{} duplicate groups · {} reclaimable · {} files skipped · {:.2}s",
+                    format_count(groups.len() as u64),
+                    format_bytes(reclaimable),
+                    format_count(*skipped),
+                    elapsed.as_secs_f64()
+                ),
             )
         }
-        DuplicateState::Ready { .. } => "扫描结果已变化，请重新检测".to_string(),
-        DuplicateState::Failed(message) => format!("检测失败：{message}"),
-        DuplicateState::Cancelled => "检测已取消".to_string(),
-        DuplicateState::Idle => "查找内容相同的重复文件".to_string(),
+        DuplicateState::Ready { .. } => i18n::tr(
+            "扫描结果已变化，请重新检测",
+            "Scan results changed; please rescan",
+        )
+        .to_string(),
+        DuplicateState::Failed(message) => i18n::tr_string(
+            format!("检测失败：{message}"),
+            format!("Detection failed: {message}"),
+        ),
+        DuplicateState::Cancelled => i18n::tr("检测已取消", "Detection cancelled").to_string(),
+        DuplicateState::Idle => {
+            i18n::tr("查找内容相同的重复文件", "Find duplicate files with identical content")
+                .to_string()
+        }
     };
 
     let action = if running {
-        danger_button("dup-cancel", "取消检测", true)
+        danger_button("dup-cancel", i18n::tr("取消检测", "Cancel Scan"), true)
             .on_click(cx.listener(|view, _, _, cx| view.cancel_duplicate_scan(cx)))
             .into_any_element()
     } else {
         button_base(
             "dup-start",
-            "重新检测",
+            i18n::tr("重新检测", "Rescan"),
             !view.deleting && view.tree.is_some(),
         )
         .when(!view.deleting && view.tree.is_some(), |el| {
@@ -733,14 +817,22 @@ pub fn render_duplicates(
         .flex_row()
         .items_center()
         .gap_1()
-        .child(div().text_xs().text_color(text_muted()).child("范围"))
+        .child(div().text_xs().text_color(text_muted()).child(i18n::tr("范围", "Scope")))
         .child(
-            toggle_button("dup-scope-current", "当前目录", !view.duplicate_scope_whole)
-                .on_click(cx.listener(|view, _, _, cx| view.set_duplicate_scope_whole(false, cx))),
+            toggle_button(
+                "dup-scope-current",
+                i18n::tr("当前目录", "Current Folder"),
+                !view.duplicate_scope_whole,
+            )
+            .on_click(cx.listener(|view, _, _, cx| view.set_duplicate_scope_whole(false, cx))),
         )
         .child(
-            toggle_button("dup-scope-all", "整个扫描", view.duplicate_scope_whole)
-                .on_click(cx.listener(|view, _, _, cx| view.set_duplicate_scope_whole(true, cx))),
+            toggle_button(
+                "dup-scope-all",
+                i18n::tr("整个扫描", "Whole Scan"),
+                view.duplicate_scope_whole,
+            )
+            .on_click(cx.listener(|view, _, _, cx| view.set_duplicate_scope_whole(true, cx))),
         );
 
     let min_chips = div()
@@ -748,7 +840,7 @@ pub fn render_duplicates(
         .flex_row()
         .items_center()
         .gap_1()
-        .child(div().text_xs().text_color(text_muted()).child("最小大小"))
+        .child(div().text_xs().text_color(text_muted()).child(i18n::tr("最小大小", "Min Size")))
         .children(MIN_SIZES_DUPLICATE.iter().map(|&(size, label)| {
             toggle_button(
                 ("dup-min", size as usize),
@@ -769,7 +861,7 @@ pub fn render_duplicates(
         .into_any_element();
 
     let header = view_header(
-        "重复文件",
+        i18n::tr("重复文件", "Duplicate Files"),
         summary,
         search_box(view, cx),
         controls,
@@ -777,7 +869,10 @@ pub fn render_duplicates(
     );
 
     let body = match &view.duplicate_state {
-        DuplicateState::Idle => placeholder("点击「重新检测」查找重复文件"),
+        DuplicateState::Idle => placeholder(i18n::tr(
+            "点击「重新检测」查找重复文件",
+            "Click \"Rescan\" to find duplicate files",
+        )),
         DuplicateState::Failed(message) => div()
             .flex()
             .flex_1()
@@ -789,10 +884,16 @@ pub fn render_duplicates(
                 div()
                     .text_sm()
                     .text_color(danger())
-                    .child(format!("检测失败：{message}")),
+                    .child(i18n::tr_string(
+                        format!("检测失败：{message}"),
+                        format!("Detection failed: {message}"),
+                    )),
             )
             .into_any_element(),
-        DuplicateState::Cancelled => placeholder("检测已取消，可以重新检测"),
+        DuplicateState::Cancelled => placeholder(i18n::tr(
+            "检测已取消，可以重新检测",
+            "Detection cancelled; you can rescan",
+        )),
         DuplicateState::Running {
             phase,
             files_done,
@@ -807,7 +908,7 @@ pub fn render_duplicates(
                 0.0
             };
             let current_path = if current.is_empty() {
-                "准备中…".to_string()
+                i18n::tr("准备中…", "Preparing…").to_string()
             } else {
                 current.clone()
             };
@@ -832,15 +933,29 @@ pub fn render_duplicates(
                                 .text_lg()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(text_primary())
-                                .child(format!("正在检测重复文件：{}", phase.label())),
+                                .child(i18n::tr_string(
+                                    format!("正在检测重复文件：{}", phase.label()),
+                                    format!("Finding duplicate files: {}", phase.label()),
+                                )),
                         )
-                        .child(div().text_sm().text_color(text_secondary()).child(format!(
-                            "已处理 {} / {} 个文件 · 已哈希 {} · {:.1}s",
-                            format_count(*files_done),
-                            format_count(*files_total),
-                            format_bytes(*bytes_hashed),
-                            started.elapsed().as_secs_f32()
-                        )))
+                        .child(div().text_sm().text_color(text_secondary()).child(
+                            i18n::tr_string(
+                                format!(
+                                    "已处理 {} / {} 个文件 · 已哈希 {} · {:.1}s",
+                                    format_count(*files_done),
+                                    format_count(*files_total),
+                                    format_bytes(*bytes_hashed),
+                                    started.elapsed().as_secs_f32()
+                                ),
+                                format!(
+                                    "{} / {} files processed · {} hashed · {:.1}s",
+                                    format_count(*files_done),
+                                    format_count(*files_total),
+                                    format_bytes(*bytes_hashed),
+                                    started.elapsed().as_secs_f32()
+                                ),
+                            ),
+                        ))
                         .child(
                             div()
                                 .w_full()
@@ -875,7 +990,11 @@ pub fn render_duplicates(
             ..
         } => {
             if *revision != view.tree_revision || *ready_scope != scope || *ready_min != min_size {
-                placeholder("扫描结果已变化，请点击「重新检测」").into_any_element()
+                placeholder(i18n::tr(
+                    "扫描结果已变化，请点击「重新检测」",
+                    "Scan results changed; click \"Rescan\"",
+                ))
+                .into_any_element()
             } else {
                 let visible: Vec<(usize, &DuplicateGroup)> = groups
                     .iter()
@@ -889,7 +1008,8 @@ pub fn render_duplicates(
                     })
                     .collect();
                 if visible.is_empty() {
-                    placeholder("未发现重复文件").into_any_element()
+                    placeholder(i18n::tr("未发现重复文件", "No duplicate files found"))
+                        .into_any_element()
                 } else {
                     let mut list = div()
                         .id("duplicates-list")
