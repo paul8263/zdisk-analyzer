@@ -10,7 +10,7 @@ A Windows disk space analyzer built with Rust + GPUI, inspired by WizTree and Da
 
 - Lists local fixed and removable drives with capacity usage; the sidebar can be expanded or collapsed (collapsed by default as a narrow rail) and refreshed manually
 - Scans drives or any folder (standard multi-threaded traversal; NTFS volume roots support direct MFT fast scanning)
-- Fast scan (MFT) requires administrator privileges, an NTFS file system, and a drive root path; otherwise it automatically falls back to the standard scan and explains why in the UI
+- Fast scan (MFT) requires administrator privileges, an NTFS file system, and a drive root path; when available it is used automatically, otherwise the scan falls back to the standard scan and explains why in the UI
 - When not running as administrator, a one-click "Restart as Administrator" action is available in the sidebar
 - Folder picker dialog, drag-and-drop a folder onto the window, and pass an initial directory on the command line
 - Cancel scans, live progress, error statistics, and a scan result overview
@@ -58,7 +58,7 @@ A Windows disk space analyzer built with Rust + GPUI, inspired by WizTree and Da
 
 - Supports Simplified Chinese and English
 - On startup the language follows the system locale: Simplified/Traditional Chinese use Simplified Chinese, all other languages use English
-- Switch manually from the language button at the far right of the toolbar: 简体中文 / English / Follow System
+- Switch manually from the More menu at the far right of the toolbar: 简体中文 / English / Follow System
 - The preference is stored in `%APPDATA%\zdisk-analyzer\settings.ini`
 
 ## Build and Run

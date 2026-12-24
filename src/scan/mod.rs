@@ -194,13 +194,18 @@ impl ScanHandle {
 fn resolve_mode(path: &std::path::Path, requested: ScanMode, ctx: &ScanContext) -> ScanMode {
     match requested {
         ScanMode::Standard => ScanMode::Standard,
-        ScanMode::Auto => {
-            if mft::can_use_mft(path).is_ok() {
-                ScanMode::MftFast
-            } else {
+        ScanMode::Auto => match mft::can_use_mft(path) {
+            Ok(()) => ScanMode::MftFast,
+            Err(reason) => {
+                if drives::drive_letter_of_root(path).is_some() {
+                    let _ = ctx.tx.send(ScanEvent::Notice(crate::i18n::tr_string(
+                        format!("快速扫描不可用：{reason}，已改用标准扫描"),
+                        format!("Fast scan unavailable: {reason}; using standard scan"),
+                    )));
+                }
                 ScanMode::Standard
             }
-        }
+        },
         ScanMode::MftFast => match mft::can_use_mft(path) {
             Ok(()) => ScanMode::MftFast,
             Err(reason) => {

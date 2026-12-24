@@ -14,7 +14,7 @@ use gpui::{
 
 use crate::analysis::duplicates::{self, DuplicateEvent, DuplicateGroup, DuplicatePhase};
 use crate::analysis::large_files::{self, LargeFilesResult, LargeSort};
-use crate::i18n::{self, Lang, LanguagePref};
+use crate::i18n::{self, LanguagePref};
 use crate::platform;
 use crate::scan::basket::{DeleteBasket, MarkResult, MarkState, MarkedItem, normalize_key};
 use crate::scan::drives::{DriveInfo, list_drives};
@@ -152,7 +152,6 @@ pub struct AppView {
     pub duplicate_expanded: HashSet<usize>,
     pub analysis_query: String,
     pub analysis_search_focus: bool,
-    pub scan_mode: ScanMode,
     pub scan_state: ScanState,
     pub scan_cancel: Option<Arc<AtomicBool>>,
     pub basket: DeleteBasket,
@@ -169,8 +168,7 @@ pub struct AppView {
     pub confirm_mark_children: Option<NodeId>,
     pub show_about: bool,
     pub language_pref: LanguagePref,
-    pub lang: Lang,
-    pub language_menu_open: bool,
+    pub more_menu_open: bool,
     pub context_menu: Option<ChartContextMenu>,
     pub relaunching: bool,
     pub deleting: bool,
@@ -202,8 +200,7 @@ impl AppView {
         window.focus(&focus_handle, cx);
         let is_admin = platform::is_admin();
         let language_pref = i18n::load_pref();
-        let lang = i18n::resolve_pref(language_pref);
-        i18n::set_lang(lang);
+        i18n::set_lang(i18n::resolve_pref(language_pref));
         let mut view = Self {
             drives: list_drives(),
             is_admin,
@@ -236,11 +233,6 @@ impl AppView {
             duplicate_expanded: HashSet::new(),
             analysis_query: String::new(),
             analysis_search_focus: false,
-            scan_mode: if is_admin {
-                ScanMode::Auto
-            } else {
-                ScanMode::Standard
-            },
             scan_state: ScanState::Idle,
             scan_cancel: None,
             basket: DeleteBasket::default(),
@@ -257,8 +249,7 @@ impl AppView {
             confirm_mark_children: None,
             show_about: false,
             language_pref,
-            lang,
-            language_menu_open: false,
+            more_menu_open: false,
             context_menu: None,
             relaunching: false,
             deleting: false,
@@ -380,7 +371,7 @@ impl AppView {
         self.confirm_delete_all = false;
         self.scan_state = ScanState::Scanning {
             root: path.clone(),
-            mode: self.scan_mode,
+            mode: ScanMode::Auto,
             files: 0,
             dirs: 0,
             bytes: 0,
@@ -388,7 +379,7 @@ impl AppView {
             current: String::new(),
             started: Instant::now(),
         };
-        let handle = ScanHandle::spawn(path, self.scan_mode);
+        let handle = ScanHandle::spawn(path, ScanMode::Auto);
         self.scan_cancel = Some(handle.cancel);
         self.scan_id += 1;
         let scan_id = self.scan_id;
@@ -1035,34 +1026,6 @@ impl AppView {
         }
     }
 
-    pub fn toggle_mft_mode(&mut self, cx: &mut Context<Self>) {
-        self.scan_mode = if self.scan_mode == ScanMode::Standard {
-            ScanMode::MftFast
-        } else {
-            ScanMode::Standard
-        };
-        let mut warning = None;
-        if self.scan_mode == ScanMode::MftFast {
-            let check_path = self
-                .last_scan_path
-                .clone()
-                .or_else(|| self.drives.first().map(|d| d.root.clone()));
-            if let Some(path) = check_path
-                && let Err(reason) = crate::scan::mft::can_use_mft(&path)
-            {
-                warning = Some(i18n::tr_string(
-                    format!("快速扫描不可用：{reason}（扫描时将自动回退标准模式）"),
-                    format!("Fast scan unavailable: {reason} (falls back to standard mode when scanning)"),
-                ));
-            }
-        }
-        if let Some(text) = warning {
-            self.show_toast(text, false, cx);
-        } else {
-            cx.notify();
-        }
-    }
-
     fn record_focus(&mut self, node_id: NodeId) {
         if self.focus_history.get(self.focus_history_index) == Some(&node_id) {
             return;
@@ -1450,20 +1413,18 @@ impl AppView {
         }
     }
 
-    pub fn set_language_menu_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        if self.language_menu_open != open {
-            self.language_menu_open = open;
+    pub fn set_more_menu_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.more_menu_open != open {
+            self.more_menu_open = open;
             cx.notify();
         }
     }
 
     pub fn set_language_pref(&mut self, pref: LanguagePref, cx: &mut Context<Self>) {
-        self.language_menu_open = false;
+        self.more_menu_open = false;
         if self.language_pref != pref {
             self.language_pref = pref;
-            let lang = i18n::resolve_pref(pref);
-            i18n::set_lang(lang);
-            self.lang = lang;
+            i18n::set_lang(i18n::resolve_pref(pref));
             i18n::save_pref(pref);
         }
         cx.notify();
@@ -2353,9 +2314,9 @@ impl AppView {
             }
             return;
         }
-        if self.language_menu_open {
+        if self.more_menu_open {
             if key == "escape" {
-                self.set_language_menu_open(false, cx);
+                self.set_more_menu_open(false, cx);
             }
             return;
         }
@@ -2631,8 +2592,8 @@ impl Render for AppView {
         if let Some(menu) = self.context_menu {
             root = root.child(dialog::render_context_menu(self, menu, window, cx));
         }
-        if self.language_menu_open {
-            root = root.child(dialog::render_language_menu(self, cx));
+        if self.more_menu_open {
+            root = root.child(dialog::render_more_menu(self, cx));
         }
         if self.show_about {
             root = root.child(dialog::render_about(self, cx));

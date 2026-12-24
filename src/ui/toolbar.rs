@@ -1,15 +1,64 @@
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Div, IntoElement, Stateful, div, px, svg};
+use gpui::{
+    AnyElement, App, Context, Div, IntoElement, Render, Stateful, Window, div, px, rgb, svg,
+};
 
 use crate::app::AppView;
-use crate::i18n::{self, Lang};
-use crate::scan::ScanMode;
+use crate::i18n;
 use crate::ui::icons;
 use crate::ui::{
-    TOOLBAR_H, accent, bg_hover, bg_panel, bg_panel_alt, border, button_base, danger_button,
-    text_muted, text_primary, text_secondary, toggle_button,
+    TOOLBAR_H, accent, accent_hover, bg_hover, bg_panel, bg_panel_alt, border, button_base,
+    danger_button, text_muted, text_primary, text_secondary,
 };
 use crate::viz::ViewMode;
+
+struct TooltipText {
+    label: &'static str,
+}
+
+impl Render for TooltipText {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(bg_panel_alt())
+            .border_1()
+            .border_color(border())
+            .text_xs()
+            .text_color(text_primary())
+            .whitespace_nowrap()
+            .child(self.label)
+    }
+}
+
+fn icon_button(
+    id: &'static str,
+    icon: &'static [u8],
+    label: &'static str,
+    active: bool,
+) -> Stateful<Div> {
+    let color = if active {
+        rgb(0x0b1020)
+    } else {
+        text_secondary()
+    };
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(30.0))
+        .w(px(32.0))
+        .rounded_md()
+        .border_1()
+        .border_color(if active { accent() } else { border() })
+        .bg(if active { accent() } else { bg_panel_alt() })
+        .cursor_pointer()
+        .hover(|s| s.bg(if active { accent_hover() } else { bg_hover() }))
+        .tooltip(move |_: &mut Window, cx: &mut App| cx.new(|_| TooltipText { label }).into())
+        .child(svg().data(icon).size(px(17.0)).text_color(color))
+}
 
 fn nav_button(id: &'static str, icon: &'static [u8], enabled: bool) -> Stateful<Div> {
     let color = if enabled {
@@ -119,7 +168,6 @@ pub fn render_toolbar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
             }),
         );
 
-    let mft_active = view.scan_mode != ScanMode::Standard;
     let can_rescan = view.last_scan_path.is_some() && !scanning;
     let scan_action = if scanning {
         danger_button("scan-action", i18n::tr("停止", "Stop"), true)
@@ -131,10 +179,49 @@ pub fn render_toolbar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         )
     };
 
-    let lang_label = match view.lang {
-        Lang::ZhHans => "中文",
-        Lang::En => "EN",
-    };
+    let view_buttons = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .flex_none()
+        .child(
+            icon_button(
+                "view-sunburst",
+                icons::VIEW_SUNBURST,
+                i18n::tr("圆环图", "Sunburst"),
+                view.view_mode == ViewMode::Sunburst,
+            )
+            .on_click(cx.listener(|view, _, _, cx| view.set_view_mode(ViewMode::Sunburst, cx))),
+        )
+        .child(
+            icon_button(
+                "view-treemap",
+                icons::VIEW_TREEMAP,
+                i18n::tr("方块图", "Treemap"),
+                view.view_mode == ViewMode::Treemap,
+            )
+            .on_click(cx.listener(|view, _, _, cx| view.set_view_mode(ViewMode::Treemap, cx))),
+        )
+        .child(
+            icon_button(
+                "view-large-files",
+                icons::VIEW_LARGE_FILES,
+                i18n::tr("大文件", "Large Files"),
+                view.view_mode == ViewMode::LargeFiles,
+            )
+            .on_click(cx.listener(|view, _, _, cx| view.set_view_mode(ViewMode::LargeFiles, cx))),
+        )
+        .child(
+            icon_button(
+                "view-duplicates",
+                icons::VIEW_DUPLICATES,
+                i18n::tr("重复文件", "Duplicate Files"),
+                view.view_mode == ViewMode::Duplicates,
+            )
+            .on_click(cx.listener(|view, _, _, cx| view.set_view_mode(ViewMode::Duplicates, cx))),
+        );
+
     let right = div()
         .flex()
         .flex_row()
@@ -147,59 +234,19 @@ pub fn render_toolbar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         )
         .child(scan_action)
         .child(div().w(px(1.0)).h(px(22.0)).bg(border()).flex_none())
-        .child(
-            toggle_button(
-                "view-sunburst",
-                i18n::tr("圆环图", "Sunburst"),
-                view.view_mode == ViewMode::Sunburst,
-            )
-            .on_click(cx.listener(|view, _, _, cx| view.set_view_mode(ViewMode::Sunburst, cx))),
-        )
-        .child(
-            toggle_button(
-                "view-treemap",
-                i18n::tr("方块图", "Treemap"),
-                view.view_mode == ViewMode::Treemap,
-            )
-            .on_click(cx.listener(|view, _, _, cx| view.set_view_mode(ViewMode::Treemap, cx))),
-        )
-        .child(
-            toggle_button(
-                "view-large-files",
-                i18n::tr("大文件", "Large Files"),
-                view.view_mode == ViewMode::LargeFiles,
-            )
-            .on_click(cx.listener(|view, _, _, cx| view.set_view_mode(ViewMode::LargeFiles, cx))),
-        )
-        .child(
-            toggle_button(
-                "view-duplicates",
-                i18n::tr("重复文件", "Duplicates"),
-                view.view_mode == ViewMode::Duplicates,
-            )
-            .on_click(cx.listener(|view, _, _, cx| view.set_view_mode(ViewMode::Duplicates, cx))),
-        )
+        .child(view_buttons)
         .child(div().w(px(1.0)).h(px(22.0)).bg(border()).flex_none())
         .child(
-            toggle_button(
-                "mode-mft",
-                if mft_active {
-                    i18n::tr("快速扫描: 开", "Fast Scan: On")
-                } else {
-                    i18n::tr("快速扫描: 关", "Fast Scan: Off")
-                },
-                mft_active,
+            icon_button(
+                "more-menu",
+                icons::MORE,
+                i18n::tr("更多", "More"),
+                view.more_menu_open,
             )
-            .on_click(cx.listener(|view, _, _, cx| view.toggle_mft_mode(cx))),
-        )
-        .child(div().w(px(1.0)).h(px(22.0)).bg(border()).flex_none())
-        .child(
-            button_base("language-menu", format!("{lang_label} ▾"), true).on_click(cx.listener(
-                |view, _, _, cx| {
-                    let open = !view.language_menu_open;
-                    view.set_language_menu_open(open, cx);
-                },
-            )),
+            .on_click(cx.listener(|view, _, _, cx| {
+                let open = !view.more_menu_open;
+                view.set_more_menu_open(open, cx);
+            })),
         );
 
     div()

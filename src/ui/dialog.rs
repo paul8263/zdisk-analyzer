@@ -650,13 +650,24 @@ pub fn render_context_menu(
         .into_any_element()
 }
 
-pub fn render_language_menu(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+pub fn render_more_menu(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let options = [
         (LanguagePref::ZhHans, "简体中文"),
         (LanguagePref::En, "English"),
         (LanguagePref::System, i18n::tr("跟随系统", "Follow System")),
     ];
-    let mut menu = div().flex().flex_col().gap_1();
+    let mut menu = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .px_3()
+                .pt_1()
+                .text_xs()
+                .text_color(text_muted())
+                .child(i18n::tr("语言", "Language")),
+        );
     for (index, (pref, label)) in options.into_iter().enumerate() {
         let selected = view.language_pref == pref;
         let text = if selected {
@@ -680,15 +691,33 @@ pub fn render_language_menu(view: &AppView, cx: &mut Context<AppView>) -> AnyEle
                 })
                 .cursor_pointer()
                 .hover(|s| s.bg(bg_hover()))
-                .on_click(
-                    cx.listener(move |view, _, _, cx| view.set_language_pref(pref, cx)),
-                )
+                .on_click(cx.listener(move |view, _, _, cx| view.set_language_pref(pref, cx)))
                 .child(text),
         );
     }
+    menu = menu
+        .child(div().h(px(1.0)).w_full().bg(border()).my_1())
+        .child(
+            div()
+                .id("more-about")
+                .flex()
+                .items_center()
+                .h(px(30.0))
+                .px_3()
+                .rounded_md()
+                .text_sm()
+                .text_color(text_primary())
+                .cursor_pointer()
+                .hover(|s| s.bg(bg_hover()))
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.set_more_menu_open(false, cx);
+                    view.open_about(cx);
+                }))
+                .child(i18n::tr("关于", "About")),
+        );
 
     div()
-        .id("language-menu-overlay")
+        .id("more-menu-overlay")
         .absolute()
         .left(px(0.0))
         .top(px(0.0))
@@ -697,14 +726,14 @@ pub fn render_language_menu(view: &AppView, cx: &mut Context<AppView>) -> AnyEle
         .occlude()
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|view, _, _, cx| view.set_language_menu_open(false, cx)),
+            cx.listener(|view, _, _, cx| view.set_more_menu_open(false, cx)),
         )
         .child(
             div()
                 .absolute()
                 .top(px(TITLEBAR_H + TOOLBAR_H - 4.0))
                 .right(px(12.0))
-                .w(px(180.0))
+                .w(px(190.0))
                 .p_1()
                 .rounded_md()
                 .bg(bg_panel())
