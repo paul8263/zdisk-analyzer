@@ -24,6 +24,7 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
                     title: Some("ZDisk Analyzer".into()),
+                    appears_transparent: true,
                     ..Default::default()
                 }),
                 ..Default::default()

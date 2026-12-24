@@ -22,8 +22,8 @@ use crate::scan::{ScanEvent, ScanHandle, ScanMode};
 use crate::ui::chart::{self, ChartState};
 use crate::ui::{
     BASKET_DOCK_H, BASKET_H, BASKET_MIN_H, CHART_MIN_H, DETAILS_W, SIDEBAR_COLLAPSED_W, SIDEBAR_W,
-    STATUS_H, TOOLBAR_H, analysis, basket, bg_main, details, dialog, sidebar, status_bar,
-    text_primary, toolbar,
+    STATUS_H, TITLEBAR_H, TOOLBAR_H, analysis, basket, bg_main, details, dialog, sidebar,
+    status_bar, text_primary, titlebar, toolbar,
 };
 use crate::util::format::format_bytes;
 use crate::viz::ViewMode;
@@ -2396,7 +2396,9 @@ impl Render for AppView {
             - self.sidebar_width()
             - if show_details { DETAILS_W } else { 0.0 })
         .max(1.0);
-        let chart_h = (f32::from(viewport.height) - TOOLBAR_H - STATUS_H - basket_height).max(1.0);
+        let chart_h =
+            (f32::from(viewport.height) - TITLEBAR_H - TOOLBAR_H - STATUS_H - basket_height)
+                .max(1.0);
         if let Some((x, y)) = self.hover_pos
             && (x < 0.0 || y < 0.0 || x > chart_w || y > chart_h)
         {
@@ -2447,6 +2449,7 @@ impl Render for AppView {
             window.request_animation_frame();
         }
 
+        let titlebar_el = titlebar::render_titlebar(window.is_maximized(), cx);
         let toolbar_el = toolbar::render_toolbar(self, cx);
         let sidebar_el = sidebar::render_sidebar(self, cx);
         let chart_el = match self.view_mode {
@@ -2486,6 +2489,7 @@ impl Render for AppView {
             .on_drop(cx.listener(|view, paths: &ExternalPaths, _window, cx| {
                 view.handle_drop(paths, cx);
             }))
+            .child(titlebar_el)
             .child(toolbar_el)
             .child(
                 div()

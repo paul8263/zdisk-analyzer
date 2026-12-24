@@ -16,8 +16,8 @@ use crate::scan::ScanMode;
 use crate::scan::tree::NodeId;
 use crate::ui::icons;
 use crate::ui::{
-    TOOLBAR_H, accent, accent_hover, bg_chart, bg_panel, bg_panel_alt, border, button_base, danger,
-    danger_button, text_muted, text_primary, text_secondary, toggle_button,
+    TITLEBAR_H, TOOLBAR_H, accent, accent_hover, bg_chart, bg_panel, bg_panel_alt, border,
+    button_base, danger, danger_button, text_muted, text_primary, text_secondary, toggle_button,
 };
 use crate::util::format::{format_bytes, format_count, format_percent};
 use crate::viz::ViewMode;
@@ -620,7 +620,7 @@ pub fn ensure_layout(view: &mut AppView, width: f32, height: f32) {
 fn local_point(view: &AppView, position: Point<Pixels>) -> (f32, f32) {
     (
         f32::from(position.x) - view.sidebar_width(),
-        f32::from(position.y) - TOOLBAR_H,
+        f32::from(position.y) - TITLEBAR_H - TOOLBAR_H,
     )
 }
 
@@ -1236,7 +1236,7 @@ pub fn render_chart(
         });
     let show_empty_state = view.tree.is_none() || tree_empty;
     let origin_x = view.sidebar_width();
-    let origin_y = TOOLBAR_H;
+    let origin_y = TITLEBAR_H + TOOLBAR_H;
     let (sunburst_paths, hatch_cache) = if chart_animating || show_empty_state {
         (None, None)
     } else if let Some(layout) = layout.as_ref() {

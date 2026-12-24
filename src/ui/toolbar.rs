@@ -1,5 +1,5 @@
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Div, FontWeight, IntoElement, Stateful, div, px, svg};
+use gpui::{AnyElement, Context, Div, IntoElement, Stateful, div, px, svg};
 
 use crate::app::AppView;
 use crate::scan::ScanMode;
@@ -196,34 +196,6 @@ pub fn render_toolbar(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .bg(bg_panel())
         .border_b_1()
         .border_color(border())
-        .child(
-            div()
-                .id("about-open")
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .flex_none()
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .cursor_pointer()
-                .hover(|s| s.bg(bg_hover()))
-                .on_click(cx.listener(|view, _, _, cx| view.open_about(cx)))
-                .child(
-                    div()
-                        .text_lg()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(accent())
-                        .child("ZDisk"),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(text_muted())
-                        .child("磁盘空间分析"),
-                ),
-        )
         .child(crumbs)
         .child(nav_buttons)
         .child(right)
